@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;600&display=optional" rel="stylesheet">
-<title>Gould Kitchen</title>
+<title>Kitchen</title>
 
 <!-- Same Firebase + Google Calendar setup as the main app -->
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
@@ -52,7 +52,7 @@ body { background: var(--bg); overflow: hidden; }
   </div>
   <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px;flex-wrap:wrap;">
     <div id="fmSonosRow" style="display:flex;gap:10px;"></div>
-    <button class="fm-app-chip" onclick="openFridgeAppliances()">🔥 Appliances</button>
+    <button class="fm-app-chip" id="fmAppChip" onclick="openFridgeAppliances()">🔥 Appliances</button>
     <a class="fm-app-chip" href="./" style="text-decoration:none;">Full app</a>
   </div>
   <div class="fm-forecast" id="fmForecast"></div>
@@ -113,7 +113,7 @@ body { background: var(--bg); overflow: hidden; }
     <div class="cook-timers" id="cookTimers"></div>
     <div class="cook-timer-add">
       <button class="cook-add-btn" onclick="toggleTimerPresets()">＋ Timer</button>
-      <button class="cook-add-btn" onclick="runSonosScene('cooking')">🎵 Music</button>
+      <button class="cook-add-btn needs-sonos" onclick="runSonosScene('cooking')">🎵 Music</button>
       <div class="timer-presets" id="timerPresets" style="display:none;">
         <button onclick="addCookTimer(1)">1m</button>
         <button onclick="addCookTimer(3)">3m</button>
@@ -144,6 +144,7 @@ body { background: var(--bg); overflow: hidden; }
 <div class="toast" id="toast"></div>
 
 <script>window.KITCHEN_PAGE = true;</script>
+<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
