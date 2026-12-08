@@ -29,7 +29,7 @@ window.APP_CONFIG = {
   googleClientId: '91303889241-23dfcrg1g0tc7f1p1bgc9p8p9htq40cd.apps.googleusercontent.com',
 
   // Sonos integration (public id; its secret is on the Worker)
-  sonosClientId: '1acc19d7-1e49-482d-a3e0-06da4e240dcf',
+  sonosClientId: '0ee10cdd-067f-4f35-8f55-93ff5115a209',
 
   // Worker that finishes Google Calendar and Sonos sign-in. No AI cost.
   connectWorkerUrl: 'https://claude-proxy.alex-r-gould.workers.dev',
