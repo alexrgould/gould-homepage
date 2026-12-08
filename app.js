@@ -8,6 +8,12 @@ if (!window.APP_CONFIG) {
   throw new Error('config.js did not load');
 }
 const CFG = window.APP_CONFIG;
+// Sonos allows one return address per key, so the friends site signs in through the
+// personal site's registered address. When a friends sign-in lands here, pass it on.
+if (!CFG.storagePrefix && (new URLSearchParams(location.search).get('state') || '').startsWith('sonos_friends_')) {
+  location.replace(location.pathname.replace(/index\.html$/, '') + 'friends/' + location.search);
+  throw new Error('Passing a Sonos sign-in on to the friends site');
+}
 // Both sites share one web address (the friends site lives under /friends/), and
 // browsers keep saved data per address. A site with a storagePrefix keeps its own:
 // every key it saves or reads gets the prefix, so the sites never see each other's
@@ -2215,6 +2221,8 @@ function getSonosClientId() { return (LS.getItem('sonos_client_id') || CFG.sonos
 // Always the clean folder URL (no index.html), so the redirect URI registered
 // in the Sonos developer portal matches no matter how the app was opened
 function sonosRedirectUri() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+// The address registered with Sonos: this page's, unless the config names another site's
+function sonosReturnUri() { return CFG.sonosRedirectUri || sonosRedirectUri(); }
 // Baked-in parenting philosophy fallback (used when none is saved locally).
 const DEFAULT_PHILOSOPHY = CFG.defaultPhilosophy || '';
 function getPhilosophy() { return LS.getItem('parenting_philosophy') || DEFAULT_PHILOSOPHY; }
@@ -5599,10 +5607,11 @@ function loadSonosSettings() { const el = document.getElementById('sonosClientId
 function connectSonos() {
   const cid = getSonosClientId();
   if (!cid) { setSonosStatus('Add your Sonos Client ID first.'); toast('Add your Sonos Client ID first'); return; }
-  const state = 'sonos_' + anovaUuid();
+  // 'sonos_friends_' tells the personal site to pass the sign-in back here
+  const state = (CFG.sonosRedirectUri ? 'sonos_friends_' : 'sonos_') + anovaUuid();
   try { SS.setItem('sonos_state', state); } catch (e) {}
   location.href = 'https://api.sonos.com/login/v3/oauth?client_id=' + encodeURIComponent(cid) +
-    '&response_type=code&state=' + state + '&scope=playback-control-all&redirect_uri=' + encodeURIComponent(sonosRedirectUri());
+    '&response_type=code&state=' + state + '&scope=playback-control-all&redirect_uri=' + encodeURIComponent(sonosReturnUri());
 }
 
 async function handleSonosRedirect() {
@@ -5614,7 +5623,7 @@ async function handleSonosRedirect() {
   if (saved && saved !== state) { history.replaceState({}, '', sonosRedirectUri()); return; }
   try {
     const res = await fetch(getConnectUrl() + '/sonos/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: sonosRedirectUri() }) });
+      body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: sonosReturnUri() }) });
     const t = await res.json();
     if (t.access_token) { t.expires_at = Date.now() + (t.expires_in || 3600) * 1000; setSonosTokens(t); toast('Sonos connected'); }
     else toast('Sonos connect failed');
@@ -5793,7 +5802,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v73'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v74'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

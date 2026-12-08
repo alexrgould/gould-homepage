@@ -29,6 +29,9 @@ window.APP_CONFIG = {
   googleClientId: '91303889241-23dfcrg1g0tc7f1p1bgc9p8p9htq40cd.apps.googleusercontent.com',
   sonosClientId: '1acc19d7-1e49-482d-a3e0-06da4e240dcf',
   connectWorkerUrl: 'https://claude-proxy.alex-r-gould.workers.dev',
+  // Sonos allows one return address per key: sign in through the personal site's
+  // registered address, which passes the sign-in back to this site.
+  sonosRedirectUri: 'https://alexrgould.github.io/gould-homepage/',
 
   // No shared AI: each family can add its own Anthropic key (or Worker) in Settings.
   aiWorkerUrl: '',
