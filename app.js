@@ -1,19 +1,8 @@
 // ===========================================================================
-// FIREBASE CONFIG — Replace with your own from Firebase Console
+// SITE CONFIG — personal values live in config.js (loaded before this file)
 // ===========================================================================
-// SETUP: Go to https://console.firebase.google.com
-// 1. Create a project (free)
-// 2. Go to Firestore Database → Create database → Start in test mode
-// 3. Go to Project Settings → Your apps → Add web app
-// 4. Copy the config object and paste it below
-const firebaseConfig = {
-  apiKey: "AIzaSyAiVqsHb1IvnAbYP4uE--9f-bFWl1ScweE",
-  authDomain: "family-home-page.firebaseapp.com",
-  projectId: "family-home-page",
-  storageBucket: "family-home-page.firebasestorage.app",
-  messagingSenderId: "91303889241",
-  appId: "1:91303889241:web:666bfbc65e54370ea3a448"
-};
+const CFG = window.APP_CONFIG || {};
+const firebaseConfig = CFG.firebase || { apiKey: 'YOUR_API_KEY' };
 
 let db = null;
 let unsubscribe = null;
@@ -41,7 +30,7 @@ const CATEGORIES = ['Produce','Meat & Seafood','Dairy','Bakery','Pantry','Frozen
 const DEFAULT_CUISINES = ['American','Mexican','Italian','Asian','Mediterranean','Indian','Southern','Comfort Food','Salads & Light','Other'];
 function getCuisines() { return (data.cuisines && data.cuisines.length) ? data.cuisines : DEFAULT_CUISINES; }
 function ensureDD() { if(!data.doordash) data.doordash={}; if(!data.doordash.orders) data.doordash.orders=[]; if(!data.doordash.restaurants) data.doordash.restaurants=[]; if(!data.doordash.monthlyBudget&&data.doordash.monthlyBudget!==0) data.doordash.monthlyBudget=150; if(!data.doordash.monthlyTarget&&data.doordash.monthlyTarget!==0) data.doordash.monthlyTarget=4; return data.doordash; }
-function emptyData() { return { recipes: [], mealPlan: {}, staples: [], checkedItems: {}, children: [], cuisines: [...DEFAULT_CUISINES], usageHistory: [], doordash: { orders: [], monthlyBudget: 150, monthlyTarget: 4 }, consequences: [], groceryExtras: [], blogs: [], factHistory: [] }; }
+function emptyData() { return { recipes: [], mealPlan: {}, staples: [], checkedItems: {}, children: [], cuisines: [...DEFAULT_CUISINES], usageHistory: [], doordash: { orders: [], monthlyBudget: 150, monthlyTarget: 4 }, consequences: [], groceryExtras: [], blogs: [], factHistory: [], settings: {} }; }
 // kitchen.html sets window.KITCHEN_PAGE before loading this file
 const IS_KITCHEN = !!window.KITCHEN_PAGE;
 let data = emptyData();
@@ -69,13 +58,13 @@ function loadLocal() {
 
 // Save to Firebase (debounced)
 let savePending = false;
-const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','cuisines','usageHistory','doordash','consequences','groceryExtras','blogs','factHistory'];
+const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','cuisines','usageHistory','doordash','consequences','groceryExtras','blogs','factHistory','settings'];
 // Last state we saved or received per field (JSON strings). Used to write only
 // changed sections, so two devices editing different things don't clobber each other.
 let _lastSynced = {};
 
 function _syncFieldValue(f) {
-  if (f === 'mealPlan' || f === 'checkedItems') return data[f] || {};
+  if (f === 'mealPlan' || f === 'checkedItems' || f === 'settings') return data[f] || {};
   if (f === 'cuisines') return data.cuisines || [...DEFAULT_CUISINES];
   if (f === 'doordash') return data.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
   return data[f] || [];
@@ -226,22 +215,12 @@ function startListeningNow() {
     // Record the remote state so the next save only writes truly-changed sections
     SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
     // Only update if data actually changed (avoid echo from our own save)
-    const remoteStr = JSON.stringify({ r: remote.recipes, m: remote.mealPlan, s: remote.staples, c: remote.children, ci: remote.checkedItems, cu: remote.cuisines, uh: remote.usageHistory, dd: remote.doordash, cq: remote.consequences, ge: remote.groceryExtras, bl: remote.blogs, fh: remote.factHistory });
-    const localStr = JSON.stringify({ r: data.recipes, m: data.mealPlan, s: data.staples, c: data.children, ci: data.checkedItems, cu: data.cuisines, uh: data.usageHistory, dd: data.doordash, cq: data.consequences, ge: data.groceryExtras, bl: data.blogs, fh: data.factHistory });
-    if (remoteStr !== localStr) {
-      data.recipes = remote.recipes || [];
-      data.mealPlan = remote.mealPlan || {};
-      data.staples = remote.staples || [];
-      data.children = remote.children || [];
-      data.checkedItems = remote.checkedItems || {};
-      data.cuisines = remote.cuisines || [...DEFAULT_CUISINES];
-      data.usageHistory = remote.usageHistory || [];
-      data.doordash = remote.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
-      data.consequences = remote.consequences || [];
-      data.groceryExtras = remote.groceryExtras || [];
-      data.blogs = remote.blogs || [];
-      data.factHistory = remote.factHistory || [];
+    const pick = src => JSON.stringify(SYNC_FIELDS.map(f => src[f]));
+    if (pick(remote) !== pick(data)) {
+      const blank = emptyData();
+      SYNC_FIELDS.forEach(f => { data[f] = remote[f] || blank[f]; });
       persistLocal();
+      applyBranding(); applyIntegrations();
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
     }
@@ -269,9 +248,13 @@ function showApp() {
 }
 
 async function createFamily() {
+  if (CFG.allowNewFamilies === false) return;
   familyCode = document.getElementById('newFamilyCode').textContent;
   data = emptyData();
+  const nameEl = document.getElementById('newFamilyName');
+  if (nameEl && nameEl.value.trim()) data.settings.familyName = nameEl.value.trim();
   persistLocal();
+  applyBranding(); applyIntegrations();
   if (firebaseReady) {
     await saveToFirebase();
     startListening();
@@ -283,30 +266,20 @@ async function createFamily() {
 async function joinFamily() {
   const code = document.getElementById('joinCode').value.trim().toUpperCase();
   if (code.length < 4) { toast('Please enter the family code'); return; }
+  if (firebaseReady) {
+    // Only join a family that exists, so a typo can't start a new, empty one
+    let doc;
+    try { await authReady(); doc = await db.collection('families').doc(code).get(); }
+    catch (e) { console.log('Join fetch failed:', e); toast("Couldn't check that code. Check your connection and try again."); return; }
+    if (!doc.exists) { toast('No family found with that code'); return; }
+    const remote = doc.data();
+    data = emptyData();
+    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) data[f] = remote[f]; });
+  }
   familyCode = code;
   persistLocal();
-  if (firebaseReady) {
-    // Try to load existing data
-    try {
-      const doc = await db.collection('families').doc(familyCode).get();
-      if (doc.exists) {
-        const remote = doc.data();
-        data.recipes = remote.recipes || [];
-        data.mealPlan = remote.mealPlan || {};
-        data.staples = remote.staples || [];
-        data.children = remote.children || [];
-        data.checkedItems = remote.checkedItems || {};
-        data.cuisines = remote.cuisines || [...DEFAULT_CUISINES];
-        data.usageHistory = remote.usageHistory || [];
-        data.doordash = remote.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
-        data.consequences = remote.consequences || [];
-        data.groceryExtras = remote.groceryExtras || [];
-        data.blogs = remote.blogs || [];
-        persistLocal();
-      }
-    } catch(e) { console.log('Join fetch failed:', e); }
-    startListening();
-  }
+  applyBranding(); applyIntegrations();
+  if (firebaseReady) startListening();
   showApp();
   toast('Joined family ' + familyCode + '!');
 }
@@ -339,7 +312,7 @@ function showView(name) {
   if (name === 'plan') renderMealPlan();
   if (name === 'grocery') renderGrocery();
   if (name === 'staples') renderStaples();
-  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=localStorage.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); loadSonosSettings(); loadWeatherSettings(); }
+  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=localStorage.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadFamilySettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); loadSonosSettings(); loadWeatherSettings(); }
 }
 
 // ===========================================================================
@@ -348,7 +321,7 @@ function showView(name) {
 // ===========================================================================
 // GOOGLE CALENDAR INTEGRATION
 // ===========================================================================
-const GCAL_CLIENT_ID = '91303889241-23dfcrg1g0tc7f1p1bgc9p8p9htq40cd.apps.googleusercontent.com';
+const GCAL_CLIENT_ID = CFG.googleClientId || '';
 const GCAL_SCOPES = 'https://www.googleapis.com/auth/calendar.readonly';
 let gcalToken = null;
 let gcalEvents = [];
@@ -482,7 +455,7 @@ async function handleGoogleRedirect() {
   let saved = ''; try { saved = sessionStorage.getItem('gcal_state') || ''; } catch (e) {}
   if (saved && saved !== state) { history.replaceState({}, '', sonosRedirectUri()); return; }
   try {
-    const res = await fetch(getProxyUrl() + '/google/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const res = await fetch(getConnectUrl() + '/google/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: sonosRedirectUri(), client_id: GCAL_CLIENT_ID }) });
     const t = await res.json();
     if (t.access_token) {
@@ -512,7 +485,7 @@ async function ensureGcalToken() {
     return t.access_token;
   }
   try {
-    const res = await fetch(getProxyUrl() + '/google/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const res = await fetch(getConnectUrl() + '/google/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: GCAL_CLIENT_ID }) });
     const nt = await res.json();
     if (nt.access_token) {
@@ -818,7 +791,7 @@ function renderCalendarSummary() {
   const parentingTips = [
     "Try a \"10-minute check-in\" this week — sit with each kid one-on-one, no screens, and just ask about their favorite part of the day.",
     "Model the behavior you want to see. Kids mirror what we do far more than what we say — patience, kindness, and deep breaths go a long way.",
-    "Catch them being good! Specific praise like \"I noticed you shared with your brother\" builds more confidence than a generic \"good job.\"",
+    "Catch them being good! Specific praise like \"I noticed you shared with your sibling\" builds more confidence than a generic \"good job.\"",
     "Let them struggle a little before jumping in. Working through small frustrations builds resilience and problem-solving skills.",
     "This week, try saying \"yes\" to one thing you'd normally say no to. A little spontaneity keeps the magic alive.",
     "Create a family gratitude moment — at dinner, each person shares one thing they're thankful for today.",
@@ -894,8 +867,7 @@ function renderCalendarSummary() {
 
 let _calClaudeCache = {};
 async function enhanceCalendarWithClaude(twEvents, nwEvents, today, thisSunday, nextMonday, nextSunday) {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) return;
+  if (!aiAvailable()) return;
 
   // Cache key based on date + event content, so edited events (same count) refresh the summary
   const evSig = events => events.map(ev => ev.start + '|' + ev.title).join(';');
@@ -1476,6 +1448,8 @@ let _claudeTipsLoading = false;
 
 function renderTip() {
   const el = document.getElementById('homeTip');
+  if (!el) return;
+  if (!aiAvailable()) { el.innerHTML = ''; return; } // AI-only card
   const children = data.children || [];
   const hasKids = children.some(c => c.birthday);
 
@@ -1484,8 +1458,7 @@ function renderTip() {
     return;
   }
 
-  const proxyUrl = getProxyUrl();
-  const hasClaude = !!proxyUrl;
+  const hasClaude = aiAvailable();
 
   // If we have cached Claude tips, show them
   if (_claudeTips.length) {
@@ -1541,8 +1514,7 @@ function renderTip() {
 }
 
 async function refreshClaudeTips() {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
 
   const children = data.children || [];
   const kidInfo = children.filter(c => c.name && c.birthday).map(c => {
@@ -1561,7 +1533,7 @@ async function refreshClaudeTips() {
     const recentResolved = (data.consequences || []).filter(c => c.resolved).slice(-5).map(c => `${c.child}: ${c.description}`);
     const dayName = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
 
-    const prompt = `Generate 6 personalized parenting tips for the Gould family today (${dayName}).
+    const prompt = `Generate 6 personalized parenting tips for ${familyLabel()} today (${dayName}).
 
 Children: ${kidInfo.join(', ')}
 ${philosophy ? 'Parenting philosophy: ' + philosophy : ''}
@@ -1626,8 +1598,7 @@ let parentChatHistory = loadChatHistory('mp_parent_chat');
 function clearParentChat() { parentChatHistory = []; saveChatHistory('mp_parent_chat', []); renderParentChatMessages(); }
 
 function openParentChatModal() {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
   document.getElementById('parentChatModal').classList.add('open');
   if (!parentChatHistory.length) {
     const consequences = (data.consequences || []).filter(c => !c.resolved);
@@ -1678,7 +1649,7 @@ async function sendParentChatMessage() {
     const activeConsequences = (data.consequences || []).filter(c => !c.resolved).map(c => `${c.child}: "${c.description}" — ${c.days} day duration, started ${c.startDate}`);
     const pastConsequences = (data.consequences || []).filter(c => c.resolved).slice(-10).map(c => `${c.child}: "${c.description}" (resolved)`);
 
-    const system = `You are a warm, evidence-based parenting advisor for the Gould family. Be like a trusted friend who happens to know a lot about child development.
+    const system = `You are a warm, evidence-based parenting advisor for ${familyLabel()}. Be like a trusted friend who happens to know a lot about child development.
 
 Family:
 ${kidInfo.length ? 'Children: ' + kidInfo.join(', ') : 'No children info provided'}
@@ -1862,7 +1833,7 @@ function showRecipeDetail(id) {
   html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Ingredients' + (r.servings ? ` <span style="font-size:12px;font-weight:600;color:var(--text-secondary);">· serves ${_detailScale === 1 ? r.servings : r.servings + ' → ' + fmtQtyNum(r.servings * _detailScale)}</span>` : '') + '</h3>';
   html += '<div style="display:flex;gap:4px;">' + [[0.5,'½×'],[1,'1×'],[2,'2×'],[3,'3×']].map(([v,l]) => `<button onclick="setDetailScale(${v})" style="padding:4px 10px;border-radius:999px;border:1px solid ${_detailScale===v?'var(--accent)':'var(--border)'};background:${_detailScale===v?'var(--accent)':'var(--surface)'};color:${_detailScale===v?'#fff':'var(--text)'};font-size:12px;font-weight:600;">${l}</button>`).join('') + '</div></div>';
   if (r.ingredients.length) {
-    const hasClaudeKey = !!getProxyUrl();
+    const hasClaudeKey = aiAvailable();
     html += '<ul style="padding-left:18px;margin-bottom:16px;">';
     r.ingredients.forEach((ing, idx) => {
       html += `<li style="margin-bottom:4px;font-size:15px;display:flex;align-items:center;gap:6px;">`;
@@ -1874,11 +1845,11 @@ function showRecipeDetail(id) {
   }
   if (r.notes) {
     html += `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Steps${r.stepsAI ? ' <span style="font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-light);padding:1px 6px;border-radius:4px;vertical-align:middle;">✨ AI-written</span>' : ''}</h3>`;
-    if (getProxyUrl()) html += `<button onclick="rewriteRecipeSteps('${r.id}', this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
+    if (aiAvailable()) html += `<button onclick="rewriteRecipeSteps('${r.id}', this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
     html += `</div>`;
     html += `<p style="font-size:15px;white-space:pre-wrap;color:var(--text-secondary);">${esc(r.notes)}</p>`;
     if (r.prevNotes) html += `<button onclick="restorePrevSteps('${r.id}')" style="background:none;border:none;font-size:12px;color:var(--text-secondary);cursor:pointer;padding:4px 0;">↩︎ Restore previous steps</button>`;
-  } else if (getProxyUrl()) {
+  } else if (aiAvailable()) {
     html += `<button class="btn btn-secondary" style="width:100%;margin-bottom:6px;" onclick="generateRecipeSteps('${r.id}', this)">✨ Write steps with AI</button>`;
     html += `<p style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">No steps yet — Claude writes them from the ingredient list. They power Cook Mode and sync to every device.</p>`;
   }
@@ -2167,22 +2138,17 @@ function saveNutritionKey() {
 
 // Baked-in default so Claude features keep working even if iOS clears local storage.
 // A value saved in Settings still overrides this.
-const DEFAULT_PROXY_URL = 'https://claude-proxy.alex-r-gould.workers.dev';
-function getProxyUrl() { return localStorage.getItem('claude_proxy_url') || DEFAULT_PROXY_URL; }
+// AI Worker: this device's override, else the family's (Settings), else the site's.
+// '' means no Worker; AI still works if this device has its own API key.
+function getProxyUrl() { return localStorage.getItem('claude_proxy_url') || (data.settings && data.settings.aiWorkerUrl) || CFG.aiWorkerUrl || ''; }
+function aiAvailable() { return !!(getProxyUrl() || (localStorage.getItem('claude_api_key') || '').trim()); }
+// Worker that finishes Google Calendar and Sonos sign-in (no AI involved)
+function getConnectUrl() { return normalizeProxyUrl(CFG.connectWorkerUrl || ''); }
 // Anova connection — the Personal Access Token now lives as a secret on a
 // Cloudflare Worker (anova-proxy-worker.js), so no token ships in this file.
-// No built-in oven: a device connects only to the Worker saved in Settings.
-// Before v67 every device fell back to this Worker, so the one-time migration
-// below keeps it for devices that were already set up; new devices start empty.
-const LEGACY_ANOVA_PROXY = 'wss://anovaoven.alex-r-gould.workers.dev';
-(function migrateAnovaDefault() {
-  try {
-    if (localStorage.getItem('anova_migrated')) return;
-    if (localStorage.getItem('mp_family') && !localStorage.getItem('anova_proxy_url') && !localStorage.getItem('anova_pat'))
-      localStorage.setItem('anova_proxy_url', LEGACY_ANOVA_PROXY);
-    localStorage.setItem('anova_migrated', '1');
-  } catch (e) {}
-})();
+// Anova oven: only on a site whose config names an oven Worker, and only once
+// this device belongs to a family. A device can point elsewhere in Settings.
+const OVEN_ENABLED = !!CFG.ovenWorkerUrl;
 function normalizeAnovaProxy(url) {
   if (!url) return '';
   url = url.trim().replace(/\/+$/, '');
@@ -2190,26 +2156,17 @@ function normalizeAnovaProxy(url) {
   url = url.replace(/^(https?:\/\/|wss?:\/\/)+/i, '');
   return url ? 'wss://' + url : '';
 }
-function getAnovaProxy() { return normalizeAnovaProxy(localStorage.getItem('anova_proxy_url') || ''); }
+function getAnovaProxy() { return OVEN_ENABLED ? normalizeAnovaProxy(localStorage.getItem('anova_proxy_url') || (familyCode ? CFG.ovenWorkerUrl : '')) : ''; }
 // Direct-token fallback for anyone not using the proxy. Never hardcode a PAT here.
-function getAnovaPat() { return (localStorage.getItem('anova_pat') || '').trim(); }
+function getAnovaPat() { return OVEN_ENABLED ? (localStorage.getItem('anova_pat') || '').trim() : ''; }
 function anovaConfigured() { return !!(getAnovaProxy() || getAnovaPat()); }
 // Sonos OAuth client id (public; the secret lives on the Worker). Hardcode here once you have it.
-const DEFAULT_SONOS_CLIENT_ID = '1acc19d7-1e49-482d-a3e0-06da4e240dcf';
-function getSonosClientId() { return (localStorage.getItem('sonos_client_id') || DEFAULT_SONOS_CLIENT_ID || '').trim(); }
+function getSonosClientId() { return (localStorage.getItem('sonos_client_id') || CFG.sonosClientId || '').trim(); }
 // Always the clean folder URL (no index.html), so the redirect URI registered
 // in the Sonos developer portal matches no matter how the app was opened
 function sonosRedirectUri() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
 // Baked-in parenting philosophy fallback (used when none is saved locally).
-const DEFAULT_PHILOSOPHY = `You are a parenting advisor aligned with our family's philosophy. Use the following as your foundation:
-Core principles:
-• Connection before correction. Behavior is communication. Meet the child with empathy first, then redirect. (Dr. Becky Kennedy, No-Drama Discipline)
-• Respect the developing brain. Kids aren't being difficult - they're being young. Regulate yourself first, then co-regulate with them. (The Whole-Brain Child)
-• Communicate with respect. Offer explanations, choices, and genuine listening rather than commands. (How to Talk So Kids Will Listen, Montessori Toddler)
-• Calm, consistent structure. Clear limits, low drama, reliable follow-through. (1-2-3 Magic, Peaceful Parent)
-• Evidence over anxiety. Ground decisions in data and actual risk, not cultural fear. (Emily Oster)
-• Safety as baseline. Follow AAP guidance for health and development decisions.
-Tone: Warm, non-judgmental, practical. Avoid fear-based or shame-based framing. When in doubt, default to connection.`;
+const DEFAULT_PHILOSOPHY = CFG.defaultPhilosophy || '';
 function getPhilosophy() { return localStorage.getItem('parenting_philosophy') || DEFAULT_PHILOSOPHY; }
 
 const CLAUDE_FEATURES = ['mealplan','recipechat','substitutions','calendar','tips','parentchat','steps','fridge'];
@@ -2251,12 +2208,47 @@ function saveClaudeSettings() {
   // Update the field so the user sees the corrected URL
   document.getElementById('claudeProxyUrl').value = proxy;
   if (key) localStorage.setItem('claude_api_key', key); else localStorage.removeItem('claude_api_key');
-  if (proxy) localStorage.setItem('claude_proxy_url', proxy); else localStorage.removeItem('claude_proxy_url');
+  // The Worker address is shared with the whole family; the key stays on this device
+  const famProxy = proxy && proxy !== normalizeProxyUrl(CFG.aiWorkerUrl || '') ? proxy : '';
+  if (!data.settings) data.settings = {};
+  if ((data.settings.aiWorkerUrl || '') !== famProxy) { data.settings.aiWorkerUrl = famProxy; persist(); }
+  localStorage.removeItem('claude_proxy_url');
   CLAUDE_FEATURES.forEach(f => {
     const el = document.getElementById('claudeModel_' + f);
     if (el) localStorage.setItem('claude_model_' + f, el.value);
   });
+  applyIntegrations();
   toast('Claude settings saved');
+}
+
+// --- Family name and optional integrations ---
+function getFamilyName() { return ((data.settings && data.settings.familyName) || CFG.familyName || '').trim(); }
+function familyLabel() { const n = getFamilyName(); return n ? 'the ' + n + ' family' : 'this family'; }
+function applyBranding() {
+  const n = getFamilyName();
+  document.title = (n ? n + ' ' : '') + (IS_KITCHEN ? 'Kitchen' : 'Family Homepage');
+  const m = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+  if (m && !IS_KITCHEN) m.setAttribute('content', n ? n + ' Home' : 'Family Home');
+  const h = document.getElementById('setupTitle');
+  if (h) h.textContent = (CFG.familyName ? CFG.familyName + ' ' : '') + 'Family Homepage';
+  const c = document.getElementById('setupCreateCard');
+  if (c) c.style.display = CFG.allowNewFamilies === false ? 'none' : '';
+}
+// Body classes hide whatever a family hasn't connected (see .needs-* in app.css)
+function applyIntegrations() {
+  const b = document.body.classList;
+  b.toggle('no-ai', !aiAvailable());
+  b.toggle('no-ai-worker', !getProxyUrl());
+  b.toggle('no-sonos', !sonosTokens());
+  b.toggle('no-oven', !OVEN_ENABLED);
+}
+function loadFamilySettings() { const el = document.getElementById('familyNameInput'); if (el) el.value = getFamilyName(); }
+function saveFamilyName() {
+  const v = document.getElementById('familyNameInput').value.trim();
+  if (!data.settings) data.settings = {};
+  data.settings.familyName = v;
+  persist(); applyBranding();
+  toast('Family name saved');
 }
 
 function loadClaudeSettings() {
@@ -2334,9 +2326,9 @@ function showProxyInstructions() {
 }
 
 async function callClaude(userPrompt, opts = {}) {
-  const apiKey = localStorage.getItem('claude_api_key');
+  const apiKey = (localStorage.getItem('claude_api_key') || '').trim();
   const proxyUrl = normalizeProxyUrl(getProxyUrl());
-  if (!proxyUrl) throw new Error('No proxy URL. Set up a Cloudflare Worker — see Settings.');
+  if (!proxyUrl && !apiKey) throw new Error("AI isn't set up. Add an API key in Settings → Claude AI.");
 
   const systemPrompt = opts.system || '';
   // Model resolution: explicit opts.model > per-feature setting > Haiku default
@@ -2362,8 +2354,10 @@ async function callClaude(userPrompt, opts = {}) {
   // Only send the key if one is set locally — if your Worker has the
   // ANTHROPIC_API_KEY secret configured, no key needs to live in the browser.
   if (apiKey) headers['x-api-key'] = apiKey;
+  // No Worker: call Anthropic directly with this device's own key
+  if (!proxyUrl) headers['anthropic-dangerous-direct-browser-access'] = 'true';
 
-  const resp = await fetchWithTimeout(proxyUrl, {
+  const resp = await fetchWithTimeout(proxyUrl || 'https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -2371,7 +2365,7 @@ async function callClaude(userPrompt, opts = {}) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    if (resp.status === 401) throw new Error('Invalid or missing API key. Add ANTHROPIC_API_KEY as a secret on your Worker, or enter a key in Settings.');
+    if (resp.status === 401) throw new Error('Invalid or missing API key. Check it in Settings → Claude AI.');
     if (resp.status === 429) throw new Error('Rate limited. Wait a moment and try again.');
     throw new Error('Claude API error: ' + resp.status + ' ' + errText.substring(0, 100));
   }
@@ -2398,8 +2392,7 @@ async function testClaudeConnection() {
 
 // --- SMART MEAL PLANNING ---
 async function smartMealPlan() {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
 
   // Gather context
   const emptyDays = [];
@@ -2501,8 +2494,7 @@ let chatHistory = loadChatHistory('mp_recipe_chat');
 function clearRecipeChat() { chatHistory = []; saveChatHistory('mp_recipe_chat', []); renderChatMessages(); }
 
 function openChatModal() {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
   document.getElementById('chatModal').classList.add('open');
   if (!chatHistory.length) {
     document.getElementById('chatMessages').innerHTML = '<div style="text-align:center;color:var(--text-secondary);font-size:13px;padding:20px;">Ask me anything about cooking! Try:<br><br>"What can I make with chicken and broccoli?"<br>"Suggest a quick weeknight dinner"<br>"What goes well with salmon?"</div>';
@@ -2544,7 +2536,7 @@ async function sendChatMessage() {
     const mentioned = data.recipes.filter(r => r.name && recentText.includes(r.name.toLowerCase())).slice(0, 8);
     const recipeIndex = data.recipes.slice(0, 60).map(r => `${r.name} (${r.cuisine || '?'})`).join('; ');
     const recipeDetails = mentioned.map(r => `${r.name}: ${(r.ingredients||[]).map(i=>i.name).join(', ')}`).join('\n');
-    const system = `You are a helpful family cooking assistant for the Gould family. Be concise and friendly.
+    const system = `You are a helpful family cooking assistant for ${familyLabel()}. Be concise and friendly.
 
 The family's recipe book (name + cuisine): ${recipeIndex}
 ${recipeDetails ? '\nIngredients for recipes in this conversation:\n' + recipeDetails : ''}
@@ -2573,8 +2565,7 @@ let _currentSubRecipe = '';
 let _currentSubIngredient = '';
 
 async function suggestSubstitution(ingredientName, recipeName) {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) { toast('Set up Claude AI in Settings first'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); return; }
 
   _currentSubRecipe = recipeName;
   _currentSubIngredient = ingredientName;
@@ -2687,7 +2678,7 @@ async function generateStepsForRecipe(r) {
 // Per-recipe button (recipe detail + cook mode)
 async function generateRecipeSteps(id, btn) {
   const r = data.recipes.find(x => x.id === id); if (!r) return;
-  if (!getProxyUrl()) { toast('Set up Claude AI in Settings first'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); return; }
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Writing steps…'; }
   try {
     await generateStepsForRecipe(r);
@@ -2738,7 +2729,7 @@ function restorePrevSteps(id) {
 let _stepsBatch = null; // { done, total } while running
 async function generateAllMissingSteps() {
   if (_stepsBatch) return;
-  if (!getProxyUrl()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
   const missing = recipesMissingSteps();
   if (!missing.length) { toast('Every recipe already has steps!'); return; }
   if (!confirm('Have Claude write steps for ' + missing.length + ' recipe' + (missing.length !== 1 ? 's' : '') + '? They sync to all devices, and you can edit any recipe to tweak them.')) return;
@@ -2774,7 +2765,7 @@ function renderStepsBanner() {
     return;
   }
   const missing = recipesMissingSteps();
-  if (!missing.length || !getProxyUrl()) { el.innerHTML = ''; return; }
+  if (!missing.length || !aiAvailable()) { el.innerHTML = ''; return; }
   el.innerHTML = `<div class="card" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
     <div style="flex:1;"><div class="card-title">${missing.length} recipe${missing.length !== 1 ? 's' : ''} without steps</div><div class="card-sub">Have Claude write Cook Mode steps from each ingredient list.</div></div>
     <button class="btn btn-primary btn-sm" style="flex-shrink:0;" onclick="generateAllMissingSteps()">✨ Write all</button>
@@ -2805,7 +2796,7 @@ async function fridgePhotoPicked(input) {
   const file = input.files && input.files[0];
   input.value = '';
   if (!file) return;
-  if (!getProxyUrl()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
+  if (!aiAvailable()) { toast('Set up Claude AI in Settings first'); showView('sync'); return; }
   const modal = document.getElementById('fridgeIdeasModal');
   const el = document.getElementById('fridgeIdeasContent');
   modal.classList.add('open');
@@ -2876,8 +2867,7 @@ function addMissingToGrocery(items) {
 
 // --- CLAUDE CALENDAR SUMMARIES ---
 async function generateCalendarSummary(events, weekLabel) {
-  const proxyUrl = getProxyUrl();
-  if (!proxyUrl) return null;
+  if (!aiAvailable()) return null;
 
   const kidAges = (data.children || []).map(c => {
     const age = getChildAge(c.birthday);
@@ -4110,7 +4100,6 @@ function loadSampleData() {
     {id:uid(),name:'One-Pot Mac and Cheese',cuisine:'Comfort Food',url:'',ingredients:[{name:'Elbow macaroni',quantity:'1 lb',category:'Pantry'},{name:'Milk',quantity:'3 cups',category:'Dairy'},{name:'Shredded cheddar',quantity:'2 cups',category:'Dairy'},{name:'Butter',quantity:'2 tbsp',category:'Dairy'},{name:'Mustard powder',quantity:'1 tsp',category:'Pantry'}],notes:'Cook pasta in milk, stirring often. Add cheese until melty. Kid favorite!'},
   ];
   data.staples = [{name:'Milk',quantity:'1 gallon',category:'Dairy'},{name:'Eggs',quantity:'1 dozen',category:'Dairy'},{name:'Bread',quantity:'1 loaf',category:'Bakery'},{name:'Bananas',quantity:'1 bunch',category:'Produce'},{name:'Butter',quantity:'1 stick',category:'Dairy'},{name:'Coffee',quantity:'1 bag',category:'Beverages'}];
-  data.children = [{name:'',birthday:'2022-03-01'},{name:'',birthday:'2024-11-01'}];
   data.mealPlan={}; data.checkedItems={};
   persist(); renderSync(); renderKids();
   toast('Samples loaded! Set your kids\' names in Settings.');
@@ -4447,7 +4436,7 @@ function renderCookStep() {
     html += `<div class="cook-step-ingr"><strong>For this step:</strong><br>${ingr.map(i => esc((i.quantity ? scaleQty(i.quantity, sc) + ' ' : '') + i.name)).join('<br>')}</div>`;
   }
   // No saved steps? Offer to have Claude write them right here.
-  if (!(recipe.notes || '').trim() && getProxyUrl()) {
+  if (!(recipe.notes || '').trim() && aiAvailable()) {
     html += `<button class="btn btn-primary" style="margin-top:18px;align-self:flex-start;font-size:16px;padding:12px 20px;" onclick="generateRecipeSteps('${recipe.id}', this)">✨ Write steps with AI</button>`;
   }
   document.getElementById('cookStep').innerHTML = html;
@@ -4772,6 +4761,7 @@ function speakOS(text, intro) {
 // Natural cloud voice via Google TTS (through the Worker); falls back to OS voice
 let _ttsAudio = null;
 async function speakCloud(text, intro) {
+  if (!getProxyUrl()) { speakOS(text, intro); return; }
   const full = (intro ? intro + ' ' : '') + text; if (!full) return;
   try {
     const res = await fetch(getProxyUrl() + '/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -5109,7 +5099,7 @@ const FRIDGE_FALLBACK_FACTS = [
   "The wind doesn't make a sound until it bumps into something.",
   "A big fluffy cloud can weigh as much as a hundred elephants.",
   "Lightning strikes the Earth about 100 times every second.",
-  "The hottest place on Earth, Death Valley, is right here in California.",
+  "The hottest place on Earth, Death Valley, is in California.",
   "The center of the Earth is about as hot as the surface of the Sun.",
   "Antarctica is the biggest desert on Earth, deserts just need to be dry, not hot.",
   "Hailstones can grow as big as grapefruits.",
@@ -5255,7 +5245,7 @@ async function refreshFridgeFact(force) {
     markFactUsed(text);
     showFridgeFact(text);
   };
-  if (!getProxyUrl()) { lockIn(fallback); return; }
+  if (!aiAvailable()) { lockIn(fallback); return; }
   try {
     const meals = data.mealPlan[todayKey] || [];
     const tonight = meals.length ? data.recipes.find(r => r.id === meals[0].recipeId) : null;
@@ -5544,7 +5534,7 @@ function closeFridgeAppliances() {
 // ===========================================================================
 let _sonosHouseholdId = null, _sonosGroups = [], _sonosGroupId = null, _sonosFavorites = [];
 function sonosTokens() { try { return JSON.parse(localStorage.getItem('sonos_tokens') || 'null'); } catch (e) { return null; } }
-function setSonosTokens(t) { try { localStorage.setItem('sonos_tokens', JSON.stringify(t)); } catch (e) {} }
+function setSonosTokens(t) { try { localStorage.setItem('sonos_tokens', JSON.stringify(t)); } catch (e) {} applyIntegrations(); }
 function setSonosStatus(s) { ['sonosStatus', 'sonosSettingsStatus'].forEach(id => { const e = document.getElementById(id); if (e) e.textContent = s; }); }
 function saveSonosClientId() { const v = document.getElementById('sonosClientId').value.trim(); if (v) localStorage.setItem('sonos_client_id', v); else localStorage.removeItem('sonos_client_id'); toast('Sonos Client ID saved'); }
 function loadSonosSettings() { const el = document.getElementById('sonosClientId'); if (el) el.value = getSonosClientId(); setSonosStatus(sonosTokens() ? 'Connected.' : 'Not connected.'); _sonosRenderTarget = 'sonosBody'; if (sonosTokens()) loadSonos(); else renderSceneSettings(); }
@@ -5566,7 +5556,7 @@ async function handleSonosRedirect() {
   let saved = ''; try { saved = sessionStorage.getItem('sonos_state') || ''; } catch (e) {}
   if (saved && saved !== state) { history.replaceState({}, '', sonosRedirectUri()); return; }
   try {
-    const res = await fetch(getProxyUrl() + '/sonos/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const res = await fetch(getConnectUrl() + '/sonos/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: sonosRedirectUri() }) });
     const t = await res.json();
     if (t.access_token) { t.expires_at = Date.now() + (t.expires_in || 3600) * 1000; setSonosTokens(t); toast('Sonos connected'); }
@@ -5580,7 +5570,7 @@ async function ensureSonosToken() {
   if (t.expires_at && Date.now() < t.expires_at - 60000) return t.access_token;
   if (!t.refresh_token) return t.access_token;
   try {
-    const res = await fetch(getProxyUrl() + '/sonos/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const res = await fetch(getConnectUrl() + '/sonos/token', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ grant_type: 'refresh_token', refresh_token: t.refresh_token }) });
     const nt = await res.json();
     if (nt.access_token) { nt.refresh_token = nt.refresh_token || t.refresh_token; nt.expires_at = Date.now() + (nt.expires_in || 3600) * 1000; setSonosTokens(nt); return nt.access_token; }
@@ -5591,7 +5581,7 @@ async function ensureSonosToken() {
 async function sonosApi(method, path, body) {
   const token = await ensureSonosToken();
   if (!token) throw new Error('Not connected to Sonos');
-  const res = await fetch(getProxyUrl() + '/sonos/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const res = await fetch(getConnectUrl() + '/sonos/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token, method, path, body }) });
   if (res.status === 401) throw new Error('Sonos session expired — reconnect in Settings.');
   const txt = await res.text(); let data; try { data = JSON.parse(txt); } catch (e) { data = {}; }
@@ -5737,13 +5727,15 @@ if(!data.consequences) data.consequences=[];
 if(!data.groceryExtras) data.groceryExtras=[];
 if(!data.blogs) data.blogs=[];
 if(!data.factHistory) data.factHistory=[];
+if(!data.settings) data.settings={};
 initFirebase();
+applyBranding(); applyIntegrations();
 
 // Register service worker for PWA
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v67'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v68'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

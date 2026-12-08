@@ -137,7 +137,11 @@ Two pages share one script and one stylesheet. No build tools, no frameworks, no
 gould-homepage/
   index.html          # Main app markup
   kitchen.html        # Standalone kitchen display (wall iPad)
-  app.js              # All app logic, shared by both pages
+  app.js              # All app logic, shared by both pages and both sites
+  config.js           # Personal site settings (family name, Firebase, Worker addresses)
+  config.friends.js   # Friends site settings (published at /friends/)
+  manifest.friends.json, kitchen-manifest.friends.json # Friends site home-screen names
+  .github/workflows/pages.yml # Publishes both sites on every push to main
   app.css             # All styles, shared by both pages
   sw.js               # Service worker (network-first caching)
   manifest.json       # PWA manifest for install-to-homescreen
@@ -189,17 +193,24 @@ Browser can't call the Anthropic API directly (CORS). A tiny Cloudflare Worker (
 
 ## Setup
 
+### Two sites from one repo
+
+- Personal site (root): one family, `config.js`. Only existing family codes can join.
+- Friends site (`/friends/`): any friend's family can start their own, `config.friends.js`. AI is off until a family adds its own Anthropic key in Settings, and there are no oven controls. Calendar and Sonos sign-in use the same setup as the personal site.
+
+Every merge to `main` publishes both. One-time setup steps are in `docs/friends-site-setup.md`.
+
 ### 1. Firebase (required for multi-device sync)
 
 1. Go to [Firebase Console](https://console.firebase.google.com) and create a project
 2. Enable **Firestore Database** in production mode
-3. Copy your Firebase config into the `firebaseConfig` object in `index.html` (around line 600)
+3. Copy your Firebase web config into `firebase` in `config.js`
 4. Set Firestore rules to allow read/write for your family code document
 
 ### 2. GitHub Pages (hosting)
 
 1. Push this folder to a GitHub repo
-2. Go to **Settings → Pages → Source: main branch**
+2. Go to **Settings → Pages → Source: GitHub Actions** (the workflow publishes both sites)
 3. Your app will be live at `https://yourusername.github.io/repo-name/`
 
 ### 3. Claude AI + OAuth routes (the Worker)
@@ -207,6 +218,10 @@ Browser can't call the Anthropic API directly (CORS). A tiny Cloudflare Worker (
 `claude-worker.js` is one Cloudflare Worker that handles three jobs: proxying the Anthropic API (with `ANTHROPIC_API_KEY` as a Secret), exchanging/refreshing Google Calendar tokens (`GOOGLE_CLIENT_SECRET`), and exchanging/refreshing + proxying Sonos (`SONOS_CLIENT_ID`, `SONOS_CLIENT_SECRET`, from [integration.sonos.com](https://integration.sonos.com) — register the app URL as the redirect URI there). Paste the file over the existing worker and add whichever secrets you use.
 
 ### 3b. Claude AI (optional — enables smart features)
+
+Quickest: get an API key from [console.anthropic.com](https://console.anthropic.com) and paste it in **Settings → Claude AI** on each device. The app then calls Claude directly from that device, billed to that account. Everything else works without AI; the AI buttons only appear once it's set up.
+
+With a Worker instead (keeps the key off your devices, adds the natural reading voice; set `aiWorkerUrl` in `config.js`, or enter the address in Settings for one family):
 
 1. Get an API key from [console.anthropic.com](https://console.anthropic.com)
 2. Deploy `claude-worker.js` to [Cloudflare Workers](https://dash.cloudflare.com) (free tier, 100k requests/day):
@@ -229,7 +244,7 @@ Browser can't call the Anthropic API directly (CORS). A tiny Cloudflare Worker (
 2. Enable the **Google Calendar API**
 3. Create an **OAuth 2.0 Client ID** (Web application type)
 4. Add your GitHub Pages URL as an authorized JavaScript origin, AND add the full app URL (e.g. `https://you.github.io/repo-name/`) under **Authorized redirect URIs**
-5. Replace the `GCAL_CLIENT_ID` in `index.html` with your client ID
+5. Put your client ID in `googleClientId` in `config.js`
 6. For a connection that survives more than an hour: copy the OAuth client's **Client secret** and add it to the Cloudflare Worker as a Secret named `GOOGLE_CLIENT_SECRET` (see `claude-worker.js`). The app then uses refresh tokens through the Worker and stays connected indefinitely. Without it, the app falls back to the old hourly browser flow.
 
 ### 5. USDA Nutrition API (optional)
@@ -248,7 +263,7 @@ Browser can't call the Anthropic API directly (CORS). A tiny Cloudflare Worker (
 1. Get a Personal Access Token from the Anova Oven app → More → Developer → Personal Access Tokens (starts with `anova-`)
 2. Deploy `anova-proxy-worker.js` to Cloudflare Workers (same flow as the Claude proxy)
 3. Add the token as a **Secret** named `ANOVA_PAT` on the Worker; optionally set `ALLOWED_ORIGIN` to your site origin
-4. In **Settings → Smart Appliances**, paste the Worker URL (any of `wss://`, `https://`, or a bare hostname works — the app normalizes it)
+4. Put the Worker URL in `ovenWorkerUrl` in `config.js` (devices that have joined the family connect to it), or paste it in **Settings → Smart Appliances** on one device (any of `wss://`, `https://`, or a bare hostname works). Leave `ovenWorkerUrl` empty to remove the oven from a site, as the friends site does
 5. The token never appears in the app, localStorage, or the git repo. A direct-token field remains as a fallback, stored in localStorage only — never hardcode a token in `index.html`
 
 ---

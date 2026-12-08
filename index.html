@@ -5,14 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Gould Home">
+<meta name="apple-mobile-web-app-title" content="Family Home">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#faf6ef">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;600&display=optional">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@400;600&display=optional" rel="stylesheet">
-<title>Gould Family Homepage</title>
+<title>Family Homepage</title>
 
 <!-- Firebase SDK (from CDN — no install needed) -->
 <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
@@ -32,12 +32,13 @@
 
 <!-- ========== SETUP SCREEN (shown before family code is set) ========== -->
 <div id="setupScreen">
-  <h1>Gould Family Homepage</h1>
+  <h1 id="setupTitle">Family Homepage</h1>
   <p class="subtitle">Dinner planning for the whole family</p>
 
-  <div class="setup-card">
+  <div class="setup-card" id="setupCreateCard">
     <h3>Start a new family</h3>
     <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">Create a family code and share it with your partner.</p>
+    <input type="text" id="newFamilyName" placeholder="Family name (e.g. Smith)" style="width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius);font-size:15px;margin-bottom:10px;box-sizing:border-box;">
     <div class="generated-code" id="newFamilyCode"></div>
     <button class="btn btn-primary btn-block" onclick="createFamily()">Use This Code</button>
   </div>
@@ -46,7 +47,7 @@
     <h3>Join existing family</h3>
     <p style="font-size:13px; color:var(--text-secondary); margin-bottom:12px;">Enter the code your partner shared with you.</p>
     <div class="setup-code-input">
-      <input type="text" id="joinCode" placeholder="ABC123" maxlength="6" oninput="this.value=this.value.toUpperCase()">
+      <input type="text" id="joinCode" placeholder="Family code" maxlength="12" oninput="this.value=this.value.toUpperCase()">
     </div>
     <button class="btn btn-primary btn-block" onclick="joinFamily()" style="margin-top:12px;">Join Family</button>
   </div>
@@ -100,8 +101,8 @@
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
       <h1>Recipes</h1>
       <div style="display:flex; gap:6px;">
-        <button class="btn btn-secondary btn-sm" onclick="document.getElementById('fridgePhotoInput').click()" title="Photo your fridge, get dinner ideas">📸</button>
-        <button class="btn btn-secondary btn-sm" onclick="openChatModal()" title="Ask Claude about recipes">💬</button>
+        <button class="btn btn-secondary btn-sm needs-ai" onclick="document.getElementById('fridgePhotoInput').click()" title="Photo your fridge, get dinner ideas">📸</button>
+        <button class="btn btn-secondary btn-sm needs-ai" onclick="openChatModal()" title="Ask Claude about recipes">💬</button>
         <button class="btn btn-secondary btn-sm" onclick="openUrlImport()">Import URL</button>
         <button class="btn btn-primary btn-sm" onclick="openRecipeModal()">+ Add</button>
       </div>
@@ -127,7 +128,7 @@
     <div style="margin-bottom:12px;">
       <div style="display:flex;gap:8px;">
         <button class="btn btn-secondary" onclick="autoFillMealPlan()" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;">🎲 Random Fill</button>
-        <button class="btn btn-primary" onclick="smartMealPlan()" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;">✨ Smart Plan (AI)</button>
+        <button class="btn btn-primary needs-ai" onclick="smartMealPlan()" style="flex:1;display:flex;align-items:center;justify-content:center;gap:6px;">✨ Smart Plan (AI)</button>
       </div>
     </div>
     <div id="mealPlanDays"></div>
@@ -185,6 +186,15 @@
     <h1>Settings</h1>
 
     <div class="card" style="margin-bottom:16px;">
+      <h3 style="margin-bottom:8px;">Family</h3>
+      <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Your family name shows in the page title, and the AI helpers use it.</p>
+      <div style="display:flex; gap:6px;">
+        <input type="text" id="familyNameInput" placeholder="Family name (e.g. Smith)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:14px;">
+        <button class="btn btn-secondary btn-sm" onclick="saveFamilyName()">Save</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
         <h3 style="margin-bottom:0;">Sync</h3>
         <span id="syncBadge" style="font-size:12px; font-weight:600; padding:3px 10px; border-radius:20px;"></span>
@@ -203,7 +213,7 @@
       <h3 style="margin-bottom:8px;">Weather Location</h3>
       <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Leave blank to use your device's location. Or type a city to lock it in (handy on the kitchen iPad, where GPS is often wrong).</p>
       <div style="display:flex; gap:6px;">
-        <input type="text" id="weatherLoc" placeholder="e.g., Campbell, CA" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onkeydown="if(event.key==='Enter')setWeatherLocation()">
+        <input type="text" id="weatherLoc" placeholder="e.g., Springfield, IL" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onkeydown="if(event.key==='Enter')setWeatherLocation()">
         <button class="btn btn-secondary btn-sm" onclick="setWeatherLocation()">Set</button>
       </div>
       <div id="weatherLocStatus" style="font-size:12px;color:var(--text-secondary);margin-top:6px;"></div>
@@ -220,7 +230,7 @@
       <div class="form-group">
         <label>Read the kids' fact aloud at (optional)</label>
         <input type="time" id="factReadTime" onchange="saveFridgeSettings()">
-        <p style="font-size:12px;color:var(--text-secondary);margin-top:4px;">When the display is open, it'll read the daily fact to Reed &amp; Riley at this time. Leave blank to turn off.</p>
+        <p style="font-size:12px;color:var(--text-secondary);margin-top:4px;">When the display is open, it'll read the daily fact to the kids at this time. Leave blank to turn off.</p>
       </div>
       <div class="form-group">
         <label>Screensaver after</label>
@@ -234,8 +244,8 @@
       </div>
       <div class="form-group">
         <label>Reading voice</label>
-        <label style="display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:8px;"><input type="checkbox" id="ttsCloud" onchange="saveFridgeSettings()" style="width:auto;"> Use natural cloud voice (Google) — best quality, any device</label>
-        <select id="ttsVoice" onchange="saveFridgeSettings()" style="width:100%;margin-bottom:8px;">
+        <label class="needs-ai-worker" style="display:flex;align-items:center;gap:8px;font-size:14px;margin-bottom:8px;"><input type="checkbox" id="ttsCloud" onchange="saveFridgeSettings()" style="width:auto;"> Use natural cloud voice (Google) — best quality, any device</label>
+        <select id="ttsVoice" class="needs-ai-worker" onchange="saveFridgeSettings()" style="width:100%;margin-bottom:8px;">
           <option value="en-US-Neural2-F">Female · warm (Neural2-F)</option>
           <option value="en-US-Neural2-C">Female · bright (Neural2-C)</option>
           <option value="en-US-Neural2-H">Female · soft (Neural2-H)</option>
@@ -254,7 +264,7 @@
       <button class="btn btn-secondary" style="width:100%;" onclick="openFridgeMode()">Open display inside this app (old)</button>
     </div>
 
-    <div class="card" style="margin-bottom:16px;">
+    <div class="card needs-oven" style="margin-bottom:16px;">
       <h3 style="margin-bottom:4px;">Smart Appliances <span style="font-size:11px;font-weight:600;color:var(--purple);background:var(--purple-light);padding:2px 8px;border-radius:999px;vertical-align:middle;">BETA</span></h3>
       <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Control your Anova Precision Oven and Precision Cooker. Recommended: deploy <code>anova-proxy-worker.js</code> to Cloudflare with your token as the <code>ANOVA_PAT</code> secret, then paste the Worker URL below — the token never touches the browser. Or paste a Personal Access Token directly (Anova Oven app → More → Developer) as a fallback.</p>
       <div style="display:flex; gap:6px; margin-bottom:8px;">
@@ -362,15 +372,15 @@
 
     <div class="card" style="margin-bottom:16px;">
       <h3 style="margin-bottom:8px;">Claude AI</h3>
-      <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Powers smart meal planning, recipe chat, ingredient swaps, and calendar summaries. Get an API key from <a href="https://console.anthropic.com/" target="_blank" style="color:var(--blue);">console.anthropic.com</a>. Best practice: store the key as a secret on your Cloudflare Worker (see setup instructions below) and leave the key field empty.</p>
+      <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Optional. Powers smart meal planning, recipe chat, ingredient swaps, recipe steps, Fridge Check, parenting tips and calendar summaries. Everything else works without it. Paste an API key from <a href="https://console.anthropic.com/" target="_blank" style="color:var(--blue);">console.anthropic.com</a> (it stays on this device and is billed to that account), or enter a Worker address your family shares.</p>
       <div style="display:flex; gap:6px; margin-bottom:8px;">
-        <input type="text" id="claudeApiKey" placeholder="API key (leave empty if stored on Worker)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onchange="saveClaudeSettings()">
+        <input type="text" id="claudeApiKey" placeholder="Anthropic API key (sk-ant-…)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onchange="saveClaudeSettings()">
         <button class="btn btn-secondary btn-sm" onclick="saveClaudeSettings()">Save</button>
       </div>
       <div style="display:flex; gap:6px; margin-bottom:8px;">
-        <input type="text" id="claudeProxyUrl" placeholder="Proxy URL (required — see docs)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onchange="saveClaudeSettings()">
+        <input type="text" id="claudeProxyUrl" placeholder="Worker address (optional)" style="flex:1; padding:8px 10px; border:1px solid var(--border); border-radius:var(--radius); font-size:13px;" onchange="saveClaudeSettings()">
       </div>
-      <div style="margin-bottom:6px;">
+      <div class="needs-ai" style="margin-bottom:6px;">
         <label style="font-size:12px;font-weight:600;display:block;margin-bottom:6px;">Models per Feature</label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;">
           <div>
@@ -439,7 +449,7 @@
           </div>
         </div>
       </div>
-      <p style="font-size:11px; color:var(--text-secondary); margin-top:4px;">The Claude API can't be called directly from a browser. You need a small proxy — <a href="#" onclick="showProxyInstructions();return false;" style="color:var(--blue);">see setup instructions</a>.</p>
+      <p style="font-size:11px; color:var(--text-secondary); margin-top:4px;">With just an API key, this device calls Claude directly. A Worker keeps the key off your devices and adds the natural reading voice. <a href="#" onclick="showProxyInstructions();return false;" style="color:var(--blue);">Worker setup instructions</a>.</p>
       <div id="claudeProxyHelp" style="display:none;margin-top:8px;padding:10px;background:var(--bg);border-radius:var(--radius);font-size:12px;line-height:1.5;"></div>
       <div id="claudeStatus" style="margin-top:6px;"></div>
       <button class="btn btn-secondary btn-sm" style="margin-top:6px;font-size:11px;" onclick="testClaudeConnection()">🔌 Test Connection</button>
@@ -553,7 +563,7 @@
     <div class="cook-timers" id="cookTimers"></div>
     <div class="cook-timer-add">
       <button class="cook-add-btn" onclick="toggleTimerPresets()">＋ Timer</button>
-      <button class="cook-add-btn" onclick="runSonosScene('cooking')">🎵 Music</button>
+      <button class="cook-add-btn needs-sonos" onclick="runSonosScene('cooking')">🎵 Music</button>
       <div class="timer-presets" id="timerPresets" style="display:none;">
         <button onclick="addCookTimer(1)">1m</button>
         <button onclick="addCookTimer(3)">3m</button>
@@ -717,6 +727,7 @@
 
 <div class="toast" id="toast"></div>
 
+<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

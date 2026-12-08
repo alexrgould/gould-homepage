@@ -482,3 +482,6 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 .wi-drift { animation: wi-drift 4.5s ease-in-out infinite; transform-origin: center; transform-box: fill-box; }
 .wi-fall { animation: wi-fall 1.5s linear infinite; }
 .wi-flash { animation: wi-flash 3.2s ease-in-out infinite; }
+
+/* Optional integrations: hidden until a family connects them (applyIntegrations) */
+.no-ai .needs-ai, .no-ai-worker .needs-ai-worker, .no-sonos .needs-sonos, .no-oven .needs-oven { display: none !important; }

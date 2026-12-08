@@ -1,8 +1,9 @@
-const CACHE_NAME = 'meal-planner-v67';
+const CACHE_NAME = 'meal-planner-v68';
 const ASSETS = [
   './index.html',
   './manifest.json',
   './app.css',
+  './config.js',
   './app.js',
   './kitchen.html',
   './kitchen-manifest.json'

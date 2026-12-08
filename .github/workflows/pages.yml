@@ -1,0 +1,44 @@
+# Publishes both sites from main:
+#   /          personal site (config.js)
+#   /friends/  friends site (same app, config.friends.js and neutral manifests)
+# Needs Settings → Pages → Source: "GitHub Actions".
+name: Deploy sites
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble personal and friends sites
+        run: |
+          mkdir -p _site/friends
+          tar --exclude=./.git --exclude=./.github --exclude=./_site -cf - . | tar -xf - -C _site
+          cp index.html kitchen.html app.js app.css sw.js _site/friends/
+          cp config.friends.js _site/friends/config.js
+          cp manifest.friends.json _site/friends/manifest.json
+          cp kitchen-manifest.friends.json _site/friends/kitchen-manifest.json
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

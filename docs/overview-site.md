@@ -27,9 +27,9 @@ Visual direction, taken from the app so the site and the app feel like one thing
 - Type: Fraunces at weight 600 (Google Fonts) for headings. The system sans-serif (-apple-system, SF Pro Text, Helvetica Neue) for body text. Large Fraunces numerals suit the kitchen display spotlight, since the app's kitchen clock uses them.
 - Layout: phone first, one column at phone width, plenty of space. No stock photos. Screenshots sit in rounded device frames.
 
-Screenshots: placeholders appear below as [Screenshot: ...]. Take them from a test family loaded with the sample recipes, so no real names, calendar events or addresses show. On the kitchen display, crop out or hide the Appliances chip until Alex says otherwise.
+Screenshots: placeholders appear below as [Screenshot: ...]. Take them from a test family on the friends site loaded with the sample recipes, so no real names, calendar events or addresses show.
 
-[Alex: several notes below depend on the sharing update (family name setting, optional connections, the join fix, the oven fix). Until it ships, the app still shows your family name in the browser tab, welcome screen, kitchen page title and AI prompts, a Settings hint names your kids, and the parenting philosophy box is pre-filled with yours. Send the link after the update.]
+[Alex: the friends site is https://alexrgould.github.io/gould-homepage/friends/. Finish the one-time steps in docs/friends-site-setup.md before you send it.]
 
 [Alex: the separate camera page is left out because nothing in the app links to it. Add it back if you want them to know about it.]
 
@@ -155,11 +155,12 @@ Prop an iPad on the counter or hang it on the wall and open the kitchen page. It
 - See every running consequence with a days-left badge and a bar that goes from red to amber to green.
 - End a consequence early when it's been earned.
 - Get a reminder when a consequence is over, so you remember to lift it.
+- Set your family name in Settings. It shows in the app's title, and the AI helpers use it.
 - Enter each child's name and birthday so tips, facts and meal ideas fit their ages.
 - Describe your parenting approach in your own words, and the AI tips and advice follow it.
 - Share a daily fact with the kids on the kitchen display.
 
-[Alex: Settings has exactly two child slots today. If their family has one child or three, include that in the sharing update.]
+[Alex: Settings has exactly two child slots today. If their family has one child or three, that needs a small change first.]
 
 [Screenshot: Home tab, Active Consequences card]
 
@@ -182,8 +183,6 @@ Prop an iPad on the counter or hang it on the wall and open the kitchen page. It
 ### AI helpers
 
 Several features use Claude, an AI assistant, to handle the fiddly parts. They're optional. Connect your own AI account in Settings and these buttons appear; skip it and everything else works the same.
-
-[Alex: true once the sharing update ships. Until then every AI feature on the shared site bills your Anthropic account.]
 
 - Let Smart Plan fill empty nights from your recipes, weighing ratings, recent meals, the kids' ages, the weather and busy evenings on your calendar.
 - See why each night was picked ("Quick stir-fry, soccer ends at 6") and swap to the backup pick with one tap.
@@ -213,15 +212,14 @@ Several features use Claude, an AI assistant, to handle the fiddly parts. They'r
 - Start the day with the Good morning scene, which plays music and then reads the kids' fact aloud (beta).
 - Turn shuffle on so playlists don't always start with the same song (beta).
 
-[Alex: Calendar and Sonos sign-in run through your Google and Sonos setup, at no cost to you. Each person signs in with their own account and only sees their own calendars and speakers. If your Google project's consent screen is in Testing mode, add their Google accounts as test users, or publish the app so sign-ins don't expire weekly.]
-
-[Alex: the Anova oven and sous vide section is held back until the oven fix ships. After that, add a line such as "Control your own Anova oven or sous vide cooker (beta)".]
+[Alex: Calendar and Sonos sign-in run through your Google and Sonos setup, at no cost to you. Each person signs in with their own account and only sees their own calendars and speakers. See docs/friends-site-setup.md for the redirect address to add.]
 
 ## What's shared and what's yours
 
 Everyone who joins your family with its code sees the same family data, and changes show up on every phone within moments. A few things stay on the device where you set them, because they're personal or because they belong to that one screen.
 
 Shared with your family:
+- Family name
 - Recipe book, star ratings and cuisine list
 - Dinner plan, including DoorDash and eating-out nights
 - Grocery list checks, added items and staples
@@ -238,7 +236,7 @@ On this device only:
 - Weather town
 - Kitchen display settings: dinner time, read-aloud time, screensaver and voice
 - Your parenting approach, your parenting tips and both chats
-- AI model choices [Alex: the AI and oven connections become family-wide settings in the sharing update]
+- AI key and model choices
 - Sonos connection and music scenes
 - USDA nutrition key
 - Cooking timers
@@ -248,15 +246,13 @@ So each parent can describe their own approach on their own phone, and the kitch
 
 ## Getting set up
 
-1. Open the link on your phone. [Alex: add the link.]
-2. Tap Start a new family, then Use This Code. The app makes a family code and starts an empty recipe book.
+1. Open https://alexrgould.github.io/gould-homepage/friends/ on your phone.
+2. Under Start a new family, type your family name and tap Use This Code. The app makes a family code and starts an empty recipe book.
 3. Send the family code to your partner (Settings shows it any time). They open the same link and enter it under Join existing family.
 4. Add it to your home screen: open your browser's Share menu and choose Add to Home Screen. It then opens full screen, like any other app.
-5. Want to look around first? Tap Load Sample Recipes in Settings for six starter recipes and staples. Do this before step 6, because it resets the kids' names, the staples and the dinner plan.
+5. Want to look around first? Tap Load Sample Recipes in Settings for six starter recipes and staples. Do this before step 7, because it replaces the staples and clears the dinner plan.
 6. In Settings, add the kids' names and birthdays, your town for the weather, and a few takeout favorites if you order in.
 7. Plan a few dinners on the Plan tab, then open the Grocery tab and go shopping.
-
-[Alex: joining a second phone needs the join fix in the sharing update. Today the join box cuts the 10-character code to 6.]
 
 Optional, when you're ready:
 - Set up the kitchen display: on the iPad, open the same link and join with your family code. Then go to Settings, Kitchen Display, Open Kitchen Page (it's the same link ending in kitchen.html), and add that page to the home screen as its own Kitchen app.
@@ -265,7 +261,7 @@ Optional, when you're ready:
 - Connect Sonos in Settings and set up your music scenes (beta).
 - Add a free USDA key in Settings for nutrition estimates (beta).
 - Add your favorite food blogs in Settings, Recipe Blogs.
-- Connect AI in Settings if you want the AI helpers. You'll need your own Anthropic account and a small connection you set up once. [Alex: link the setup guide here once it's in the repo.]
+- Turn on the AI helpers: get an API key at console.anthropic.com and paste it in Settings, Claude AI, on each phone where you want AI. It stays on that phone and is billed to your Anthropic account.
 
 ## FAQ
 
