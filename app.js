@@ -1848,7 +1848,7 @@ function showRecipeDetail(id) {
     html += '</p>';
   }
   html += `<button class="btn btn-primary" style="width:100%;margin-bottom:14px;" onclick="openCookMode('${r.id}')">👨‍🍳 Cook this</button>`;
-  const appl = detectAppliance(r);
+  const appl = anovaConfigured() ? detectAppliance(r) : null;
   if (appl) {
     const isOven = appl.type === 'oven';
     const pref = JSON.stringify({ accessory: appl.accessory, mode: appl.mode || '', tempF: appl.tempF, mins: appl.mins });
@@ -2171,9 +2171,18 @@ const DEFAULT_PROXY_URL = 'https://claude-proxy.alex-r-gould.workers.dev';
 function getProxyUrl() { return localStorage.getItem('claude_proxy_url') || DEFAULT_PROXY_URL; }
 // Anova connection — the Personal Access Token now lives as a secret on a
 // Cloudflare Worker (anova-proxy-worker.js), so no token ships in this file.
-// Hardcode your Worker URL here (like the Claude proxy) so it survives
-// storage wipes; a value saved in Settings still overrides it.
-const DEFAULT_ANOVA_PROXY = 'wss://anovaoven.alex-r-gould.workers.dev';
+// No built-in oven: a device connects only to the Worker saved in Settings.
+// Before v67 every device fell back to this Worker, so the one-time migration
+// below keeps it for devices that were already set up; new devices start empty.
+const LEGACY_ANOVA_PROXY = 'wss://anovaoven.alex-r-gould.workers.dev';
+(function migrateAnovaDefault() {
+  try {
+    if (localStorage.getItem('anova_migrated')) return;
+    if (localStorage.getItem('mp_family') && !localStorage.getItem('anova_proxy_url') && !localStorage.getItem('anova_pat'))
+      localStorage.setItem('anova_proxy_url', LEGACY_ANOVA_PROXY);
+    localStorage.setItem('anova_migrated', '1');
+  } catch (e) {}
+})();
 function normalizeAnovaProxy(url) {
   if (!url) return '';
   url = url.trim().replace(/\/+$/, '');
@@ -2181,7 +2190,7 @@ function normalizeAnovaProxy(url) {
   url = url.replace(/^(https?:\/\/|wss?:\/\/)+/i, '');
   return url ? 'wss://' + url : '';
 }
-function getAnovaProxy() { return normalizeAnovaProxy(localStorage.getItem('anova_proxy_url') || DEFAULT_ANOVA_PROXY); }
+function getAnovaProxy() { return normalizeAnovaProxy(localStorage.getItem('anova_proxy_url') || ''); }
 // Direct-token fallback for anyone not using the proxy. Never hardcode a PAT here.
 function getAnovaPat() { return (localStorage.getItem('anova_pat') || '').trim(); }
 function anovaConfigured() { return !!(getAnovaProxy() || getAnovaPat()); }
@@ -4965,6 +4974,7 @@ function renderFridgeMode() {
   renderFridgeGroceryRecent();
   refreshFridgeFact();
   renderFridgeSonosRow();
+  const appChip = document.getElementById('fmAppChip'); if (appChip) appChip.style.display = anovaConfigured() ? '' : 'none';
 }
 
 // Quick-add to the grocery list from the kitchen display, with calm feedback
@@ -5293,6 +5303,7 @@ function saveAnovaPat() {
   if (v) localStorage.setItem('anova_pat', v); else localStorage.removeItem('anova_pat');
   toast('Anova settings saved');
   if (anovaConfigured()) anovaConnect();
+  else { anovaDisconnect(); _anovaDevices = {}; renderAnovaDevices(); }
 }
 function loadAnovaPat() {
   const pEl = document.getElementById('anovaProxyUrl'); if (pEl) pEl.value = getAnovaProxy();
@@ -5732,7 +5743,7 @@ initFirebase();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v66'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v67'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {
