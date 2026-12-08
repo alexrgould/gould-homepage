@@ -60,16 +60,10 @@ function dateKey(d) { const p = n => String(n).padStart(2, '0'); return d.getFul
 function genCode() { const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 10; i++) c += chars[Math.floor(Math.random() * chars.length)]; return c; }
 
 // Persist to localStorage as offline backup
-let _localSaved = true, _storageFullToasted = false;
+let _storageFullToasted = false;
 function persistLocal() {
-  try { LS.setItem('mp_data', JSON.stringify(data)); LS.setItem('mp_family', familyCode); _localSaved = true; }
-  catch (e) {
-    _localSaved = false;
-    // Without a matching local copy the synced copy would mislead the next merge
-    try { LS.removeItem('mp_synced'); } catch (e2) {}
-    if (!_storageFullToasted && typeof toast === 'function') { _storageFullToasted = true; toast('This device is out of storage space. Changes still sync while online.'); }
-  }
-  return _localSaved;
+  try { LS.setItem('mp_data', JSON.stringify(data)); LS.setItem('mp_family', familyCode); }
+  catch (e) { if (!_storageFullToasted && typeof toast === 'function') { _storageFullToasted = true; toast('This device is out of storage space. Changes still sync while online.'); } }
 }
 function loadLocal() {
   try {
@@ -83,49 +77,12 @@ let savePending = false;
 const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','cuisines','usageHistory','doordash','consequences','groceryExtras','blogs','factHistory','settings'];
 // Last state we saved or received per field (JSON strings). Used to write only
 // changed sections, so two devices editing different things don't clobber each other.
+// At startup it holds the copy this device loaded, so a save made before the first
+// snapshot writes only the sections changed on this device, never its whole old copy.
 let _lastSynced = {};
-// A device writes to the family doc only after its first snapshot, so a stale local
-// copy can't overwrite newer edits from other devices. Edits made before that
-// snapshot are kept (compared against what was loaded at startup) and saved then.
-let _snapshotSeen = false, _bootCopy = null, _saveFailToasted = false, _listenRetry = 0;
-function rememberBootCopy() { _bootCopy = {}; SYNC_FIELDS.forEach(f => { _bootCopy[f] = JSON.stringify(_syncFieldValue(f)); }); }
-// The last-synced copy of each section is kept across restarts, so the first
-// snapshot can tell this device's unsynced edits from a copy that is just old.
-function saveSyncedCopy() {
-  if (!_localSaved) return; // only alongside a local copy that actually saved
-  try { LS.setItem('mp_synced', JSON.stringify({ code: familyCode, sections: _lastSynced })); } catch (e) { try { LS.removeItem('mp_synced'); } catch (e2) {} }
-}
-function loadSyncedCopy() { try { const s = JSON.parse(LS.getItem('mp_synced') || 'null'); return s && s.code === familyCode ? (s.sections || {}) : {}; } catch (e) { return {}; } }
-// Three-way merge of one section: base = last synced, mine = this device, theirs = server.
-// Unchanged here: take the server's. Changed only here: keep mine. Changed on both:
-// the server wins, plus items this device added (matched by id, name or text).
-function mergeKey(x) {
-  if (typeof x === 'string') return 's:' + x;
-  if (!x || typeof x !== 'object') return null;
-  if (x.id) return 'id:' + x.id;
-  if (x.name != null) return 'n:' + x.name;                                     // recipes' ingredients, staples, extras, blogs
-  if (x.recipeId) return 'r:' + x.recipeId + '|' + (x.date || '') + '|' + (x.added || ''); // usage history, plan entries
-  if (x.date) return 'd:' + x.date + '|' + (x.mode || '') + '|' + (x.restaurant || '');    // DoorDash orders
-  return null;
-}
-function merge3(base, mine, theirs, byPosition) {
-  const s = JSON.stringify;
-  if (s(mine) === s(base)) return theirs;
-  if (s(theirs) === s(base) || s(mine) === s(theirs)) return mine;
-  if (byPosition) return theirs; // e.g. kids: a rename isn't a new child; the server wins
-  const keyOf = mergeKey;
-  if (Array.isArray(mine) && Array.isArray(theirs)) {
-    if (mine.concat(theirs).some(x => keyOf(x) == null)) return theirs;
-    const inTheirs = new Set(theirs.map(keyOf)), inBase = new Set((Array.isArray(base) ? base : []).map(keyOf));
-    return theirs.concat(mine.filter(x => !inTheirs.has(keyOf(x)) && !inBase.has(keyOf(x))));
-  }
-  if (mine && theirs && typeof mine === 'object' && typeof theirs === 'object' && !Array.isArray(mine) && !Array.isArray(theirs)) {
-    const b = (base && typeof base === 'object') ? base : {}, out = {};
-    new Set(Object.keys(mine).concat(Object.keys(theirs))).forEach(k => { const v = merge3(b[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v; });
-    return out;
-  }
-  return theirs;
-}
+function rememberLoadedCopy() { _lastSynced = {}; SYNC_FIELDS.forEach(f => { _lastSynced[f] = JSON.stringify(_syncFieldValue(f)); }); }
+// First snapshot applied; automatic changes (expired consequences, the daily fact) wait for it
+let _snapshotSeen = false, _saveFailToasted = false, _listenRetry = 0;
 
 function _syncFieldValue(f) {
   if (f === 'mealPlan' || f === 'checkedItems' || f === 'settings') return data[f] || {};
@@ -145,7 +102,6 @@ function persist() {
 
 async function saveToFirebase() {
   if (!firebaseReady || !familyCode || !db) return;
-  if (!_snapshotSeen) return; // saved after the first snapshot arrives
   await authReady();
   const docRef = db.collection(FAMILIES).doc(familyCode);
   // Collect only the sections that changed since the last save/snapshot
@@ -161,9 +117,7 @@ async function saveToFirebase() {
     // sections survive, and the post-save snapshot brings their changes in
     await docRef.update(payload);
   } catch(e) {
-    // Doc doesn't exist yet (new family) — create it with a full write.
-    // A join-only site never creates families this way.
-    if (CFG.allowNewFamilies === false) { console.log('Save failed:', e); return; }
+    // Doc doesn't exist yet (new family) — create it with a full write
     try {
       const full = {};
       SYNC_FIELDS.forEach(f => { full[f] = _syncFieldValue(f); });
@@ -177,7 +131,6 @@ async function saveToFirebase() {
   }
   // Mark everything we just wrote as synced
   SYNC_FIELDS.forEach(f => { _lastSynced[f] = JSON.stringify(_syncFieldValue(f)); });
-  saveSyncedCopy();
 }
 
 // --- Anonymous auth ---
@@ -206,7 +159,7 @@ function authReady() {
 // day per device, keeps the newest 14. Restore UI lives in Settings.
 async function backupIfNeeded() {
   if (!firebaseReady || !familyCode || !db) return;
-  if (!_snapshotSeen) return; // never back up a stale local copy
+  if (!_snapshotSeen) return; // only once family data has loaded from the server
   const today = dateKey(new Date());
   const marker = 'mp_backup_' + familyCode;
   if (LS.getItem(marker) === today) return;
@@ -258,7 +211,6 @@ async function renderBackupsList() {
 }
 
 async function restoreBackup(id) {
-  if (!_snapshotSeen) { toast('Still connecting to the family database. Try again in a moment.'); return; }
   if (!confirm('Restore the backup from ' + id + '? Current data will be replaced on every device. (Today\'s backup still exists if you change your mind.)')) return;
   try {
     await authReady();
@@ -280,46 +232,16 @@ function startListening() {
 }
 function startListeningNow() {
   if (unsubscribe) unsubscribe();
-  // includeMetadataChanges: so we hear when the server confirms the cached copy
-  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot({ includeMetadataChanges: true }, doc => {
+  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
     _listenRetry = 0;
-    if (!doc.exists) {
-      // The server says this family has no doc yet (its first save never landed).
-      // On a site where families can be started, save now so it gets created.
-      if (!_snapshotSeen && CFG.allowNewFamilies !== false && doc.metadata && !doc.metadata.fromCache) { _snapshotSeen = true; persist(); }
-      return;
-    }
+    if (!doc.exists) return;
     const first = !_snapshotSeen;
-    // The first event is usually this device's own cached copy. Keep showing local
-    // data and wait for the server's copy before merging or saving anything.
-    if (first && doc.metadata && doc.metadata.fromCache) return;
+    _snapshotSeen = true;
     // Skip incoming snapshots while a local save is in flight — prevents race condition
     // where old remote data overwrites a recent local change before it's been saved
-    if (savePending && !first) { console.log('[Sync] Skipping snapshot — local save pending'); return; }
+    if (savePending) { console.log('[Sync] Skipping snapshot — local save pending'); if (first) setTimeout(refreshAfterFirstSnapshot, 1500); return; }
     const remote = doc.data();
     // Record the remote state so the next save only writes truly-changed sections
-    if (first) {
-      // First look at the server copy: merge it with this device's unsynced edits
-      const base = loadSyncedCopy();
-      _snapshotSeen = true;
-      const blank = emptyData(); let keptLocal = false;
-      SYNC_FIELDS.forEach(f => {
-        const theirs = remote[f] || blank[f];
-        const baseStr = base[f] !== undefined ? base[f] : (_bootCopy ? _bootCopy[f] : undefined);
-        const merged = merge3(baseStr !== undefined ? JSON.parse(baseStr) : undefined, _syncFieldValue(f), theirs, f === 'children');
-        if (JSON.stringify(merged) !== JSON.stringify(theirs)) keptLocal = true;
-        data[f] = merged;
-      });
-      SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
-      persistLocal();
-      saveSyncedCopy();
-      applyBranding(); applyIntegrations();
-      refreshCurrentView();
-      if (fridgeOpen()) renderFridgeMode();
-      if (keptLocal) persist();
-      if (doc.metadata && !doc.metadata.fromCache) setTimeout(backupIfNeeded, 3000);
-      return;
-    }
     SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
     // Only update if data actually changed (avoid echo from our own save)
     const pick = src => JSON.stringify(SYNC_FIELDS.map(f => src[f]));
@@ -330,8 +252,7 @@ function startListeningNow() {
       applyBranding(); applyIntegrations();
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
-    }
-    saveSyncedCopy();
+    } else if (first) refreshAfterFirstSnapshot();
   }, err => {
     console.log('Listen error:', err);
     // Try again with backoff (sign-in may still be finishing, or the network dropped)
@@ -339,6 +260,8 @@ function startListeningNow() {
     setTimeout(() => { if (familyCode) startListening(); }, 2000 * Math.pow(2, _listenRetry));
   });
 }
+// Re-render once family data has loaded, so the automatic changes that waited for it run now
+function refreshAfterFirstSnapshot() { refreshCurrentView(); if (fridgeOpen()) renderFridgeMode(); }
 
 function refreshCurrentView() {
   const active = document.querySelector('.view.active');
@@ -366,7 +289,7 @@ async function createFamily() {
   data = emptyData();
   const nameEl = document.getElementById('newFamilyName');
   if (nameEl && nameEl.value.trim()) data.settings.familyName = nameEl.value.trim();
-  _snapshotSeen = true; // brand-new family: nothing on the server to wait for
+  _snapshotSeen = true; // brand-new family: nothing to wait for
   persistLocal();
   applyBranding(); applyIntegrations();
   if (firebaseReady) {
@@ -395,7 +318,6 @@ async function joinFamily() {
   }
   familyCode = code;
   persistLocal();
-  saveSyncedCopy();
   applyBranding(); applyIntegrations();
   if (firebaseReady) startListening();
   showApp();
@@ -408,7 +330,6 @@ function leaveFamily() {
   familyCode = null;
   data = emptyData();
   _snapshotSeen = false; _lastSynced = {};
-  LS.removeItem('mp_synced');
   LS.removeItem('mp_data');
   LS.removeItem('mp_family');
   showSetup();
@@ -1107,8 +1028,10 @@ function renderConsequences() {
 
   // Auto-resolve expired ones (and tell the parent, so enforcement actually stops)
   const autoResolved = [];
+  // Wait for the family data to load, so an old local copy isn't what gets saved
+  const waitForSync = firebaseReady && familyCode && !_snapshotSeen;
   consequences.forEach(c => {
-    if (c.resolved) return;
+    if (c.resolved || waitForSync) return;
     const start = new Date(c.startDate+'T00:00:00');
     if (isNaN(start)) return; // corrupted date — leave it for manual resolution
     const end = new Date(start); end.setDate(end.getDate() + c.days);
@@ -5362,6 +5285,8 @@ async function refreshFridgeFact(force) {
   // Show a never-heard pool fact immediately so the bar is never empty
   const fallback = pickFallbackFact();
   showFridgeFact(fallback);
+  // Lock in today's fact only once the family's fact history has loaded
+  if (firebaseReady && familyCode && !_snapshotSeen) return;
   // Only attempt the AI fact once per day per session (avoid hammering on 5-min refresh)
   if (!force && _factTriedDate === todayKey) return;
   _factTriedDate = todayKey;
@@ -5853,7 +5778,7 @@ if(!data.groceryExtras) data.groceryExtras=[];
 if(!data.blogs) data.blogs=[];
 if(!data.factHistory) data.factHistory=[];
 if(!data.settings) data.settings={};
-rememberBootCopy();
+rememberLoadedCopy();
 initFirebase();
 applyBranding(); applyIntegrations();
 
@@ -5861,7 +5786,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v71'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v72'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {
