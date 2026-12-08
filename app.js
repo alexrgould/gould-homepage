@@ -2,6 +2,18 @@
 // SITE CONFIG — personal values live in config.js (loaded before this file)
 // ===========================================================================
 const CFG = window.APP_CONFIG || {};
+// Both sites share one web address (the friends site lives under /friends/), and
+// browsers keep saved data per address. A site with a storagePrefix keeps its own:
+// every key it saves or reads gets the prefix, so the sites never see each other's
+// family, keys or sign-ins. The personal site has no prefix, so its keys are unchanged.
+if (CFG.storagePrefix) {
+  const P = CFG.storagePrefix, S = Storage.prototype, get = S.getItem, set = S.setItem, del = S.removeItem;
+  S.getItem = function (k) { return get.call(this, P + k); };
+  S.setItem = function (k, v) { return set.call(this, P + k, v); };
+  S.removeItem = function (k) { return del.call(this, P + k); };
+}
+// Firestore collection holding this site's families (separate per site)
+const FAMILIES = CFG.familiesCollection || 'families';
 const firebaseConfig = CFG.firebase || { apiKey: 'YOUR_API_KEY' };
 
 let db = null;
@@ -62,6 +74,11 @@ const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','c
 // Last state we saved or received per field (JSON strings). Used to write only
 // changed sections, so two devices editing different things don't clobber each other.
 let _lastSynced = {};
+// A device writes to the family doc only after its first snapshot, so a stale local
+// copy can't overwrite newer edits from other devices. Edits made before that
+// snapshot are kept (compared against what was loaded at startup) and saved then.
+let _snapshotSeen = false, _bootCopy = null;
+function rememberBootCopy() { _bootCopy = {}; SYNC_FIELDS.forEach(f => { _bootCopy[f] = JSON.stringify(_syncFieldValue(f)); }); }
 
 function _syncFieldValue(f) {
   if (f === 'mealPlan' || f === 'checkedItems' || f === 'settings') return data[f] || {};
@@ -81,8 +98,9 @@ function persist() {
 
 async function saveToFirebase() {
   if (!firebaseReady || !familyCode || !db) return;
+  if (!_snapshotSeen) return; // saved after the first snapshot arrives
   await authReady();
-  const docRef = db.collection('families').doc(familyCode);
+  const docRef = db.collection(FAMILIES).doc(familyCode);
   // Collect only the sections that changed since the last save/snapshot
   const payload = {};
   SYNC_FIELDS.forEach(f => {
@@ -96,7 +114,9 @@ async function saveToFirebase() {
     // sections survive, and the post-save snapshot brings their changes in
     await docRef.update(payload);
   } catch(e) {
-    // Doc doesn't exist yet (new family) — create it with a full write
+    // Doc doesn't exist yet (new family) — create it with a full write.
+    // A join-only site never creates families this way.
+    if (CFG.allowNewFamilies === false) { console.log('Save failed:', e); return; }
     try {
       const full = {};
       SYNC_FIELDS.forEach(f => { full[f] = _syncFieldValue(f); });
@@ -144,7 +164,7 @@ async function backupIfNeeded() {
     const payload = {};
     SYNC_FIELDS.forEach(f => { payload[f] = _syncFieldValue(f); });
     payload.savedAt = firebase.firestore.FieldValue.serverTimestamp();
-    const col = db.collection('families').doc(familyCode).collection('backups');
+    const col = db.collection(FAMILIES).doc(familyCode).collection('backups');
     await col.doc(today).set(payload);
     localStorage.setItem(marker, today);
     const snap = await col.get();
@@ -160,7 +180,7 @@ async function renderBackupsList() {
   el.innerHTML = '<div class="skel" style="width:70%;"></div>';
   try {
     await authReady();
-    const snap = await db.collection('families').doc(familyCode).collection('backups').get();
+    const snap = await db.collection(FAMILIES).doc(familyCode).collection('backups').get();
     const docs = snap.docs.sort((a, b) => b.id.localeCompare(a.id));
     if (!docs.length) { el.innerHTML = '<p style="font-size:12px;color:var(--text-secondary);">No backups yet — one is saved automatically each day the app is opened.</p>'; return; }
     el.innerHTML = docs.map(d => {
@@ -188,7 +208,7 @@ async function restoreBackup(id) {
   if (!confirm('Restore the backup from ' + id + '? Current data will be replaced on every device. (Today\'s backup still exists if you change your mind.)')) return;
   try {
     await authReady();
-    const doc = await db.collection('families').doc(familyCode).collection('backups').doc(id).get();
+    const doc = await db.collection(FAMILIES).doc(familyCode).collection('backups').doc(id).get();
     if (!doc.exists) { toast('Backup not found'); return; }
     const b = doc.data();
     SYNC_FIELDS.forEach(f => { if (b[f] !== undefined) data[f] = b[f]; });
@@ -206,14 +226,30 @@ function startListening() {
 }
 function startListeningNow() {
   if (unsubscribe) unsubscribe();
-  unsubscribe = db.collection('families').doc(familyCode).onSnapshot(doc => {
+  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
     if (!doc.exists) return;
+    const first = !_snapshotSeen;
     // Skip incoming snapshots while a local save is in flight — prevents race condition
     // where old remote data overwrites a recent local change before it's been saved
-    if (savePending) { console.log('[Sync] Skipping snapshot — local save pending'); return; }
+    if (savePending && !first) { console.log('[Sync] Skipping snapshot — local save pending'); return; }
     const remote = doc.data();
     // Record the remote state so the next save only writes truly-changed sections
     SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
+    if (first) {
+      // First look at the server copy: take it, except sections this device edited since startup
+      _snapshotSeen = true;
+      const blank = emptyData(); let keptLocal = false;
+      SYNC_FIELDS.forEach(f => {
+        if (_bootCopy && JSON.stringify(_syncFieldValue(f)) !== _bootCopy[f]) keptLocal = true;
+        else data[f] = remote[f] || blank[f];
+      });
+      persistLocal();
+      applyBranding(); applyIntegrations();
+      refreshCurrentView();
+      if (fridgeOpen()) renderFridgeMode();
+      if (keptLocal) persist();
+      return;
+    }
     // Only update if data actually changed (avoid echo from our own save)
     const pick = src => JSON.stringify(SYNC_FIELDS.map(f => src[f]));
     if (pick(remote) !== pick(data)) {
@@ -253,6 +289,7 @@ async function createFamily() {
   data = emptyData();
   const nameEl = document.getElementById('newFamilyName');
   if (nameEl && nameEl.value.trim()) data.settings.familyName = nameEl.value.trim();
+  _snapshotSeen = true; // brand-new family: nothing on the server to wait for
   persistLocal();
   applyBranding(); applyIntegrations();
   if (firebaseReady) {
@@ -266,15 +303,18 @@ async function createFamily() {
 async function joinFamily() {
   const code = document.getElementById('joinCode').value.trim().toUpperCase();
   if (code.length < 4) { toast('Please enter the family code'); return; }
+  // A join-only site must be able to check the code
+  if (!firebaseReady && CFG.allowNewFamilies === false) { toast("Couldn't check that code. Check your connection and try again."); return; }
   if (firebaseReady) {
     // Only join a family that exists, so a typo can't start a new, empty one
     let doc;
-    try { await authReady(); doc = await db.collection('families').doc(code).get(); }
+    try { await authReady(); doc = await db.collection(FAMILIES).doc(code).get(); }
     catch (e) { console.log('Join fetch failed:', e); toast("Couldn't check that code. Check your connection and try again."); return; }
     if (!doc.exists) { toast('No family found with that code'); return; }
     const remote = doc.data();
     data = emptyData();
-    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) data[f] = remote[f]; });
+    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) { data[f] = remote[f]; _lastSynced[f] = JSON.stringify(remote[f]); } });
+    _snapshotSeen = true;
   }
   familyCode = code;
   persistLocal();
@@ -289,6 +329,7 @@ function leaveFamily() {
   if (unsubscribe) unsubscribe();
   familyCode = null;
   data = emptyData();
+  _snapshotSeen = false; _lastSynced = {};
   localStorage.removeItem('mp_data');
   localStorage.removeItem('mp_family');
   showSetup();
@@ -2209,10 +2250,13 @@ function saveClaudeSettings() {
   document.getElementById('claudeProxyUrl').value = proxy;
   if (key) localStorage.setItem('claude_api_key', key); else localStorage.removeItem('claude_api_key');
   // The Worker address is shared with the whole family; the key stays on this device
-  const famProxy = proxy && proxy !== normalizeProxyUrl(CFG.aiWorkerUrl || '') ? proxy : '';
-  if (!data.settings) data.settings = {};
-  if ((data.settings.aiWorkerUrl || '') !== famProxy) { data.settings.aiWorkerUrl = famProxy; persist(); }
-  localStorage.removeItem('claude_proxy_url');
+  if (proxy !== _loadedProxyField) {
+    const famProxy = proxy && proxy !== normalizeProxyUrl(CFG.aiWorkerUrl || '') ? proxy : '';
+    if (!data.settings) data.settings = {};
+    if ((data.settings.aiWorkerUrl || '') !== famProxy) { data.settings.aiWorkerUrl = famProxy; persist(); }
+    localStorage.removeItem('claude_proxy_url');
+    _loadedProxyField = proxy;
+  }
   CLAUDE_FEATURES.forEach(f => {
     const el = document.getElementById('claudeModel_' + f);
     if (el) localStorage.setItem('claude_model_' + f, el.value);
@@ -2251,11 +2295,13 @@ function saveFamilyName() {
   toast('Family name saved');
 }
 
+let _loadedProxyField = null; // Worker field as shown, so other Claude settings don't rewrite it
 function loadClaudeSettings() {
   const keyEl = document.getElementById('claudeApiKey');
   const proxyEl = document.getElementById('claudeProxyUrl');
   if (keyEl) keyEl.value = localStorage.getItem('claude_api_key') || '';
   if (proxyEl) proxyEl.value = getProxyUrl();
+  _loadedProxyField = proxyEl ? normalizeProxyUrl(proxyEl.value) : null;
   CLAUDE_FEATURES.forEach(f => {
     const el = document.getElementById('claudeModel_' + f);
     if (el) el.value = getModelForFeature(f);
@@ -2353,11 +2399,11 @@ async function callClaude(userPrompt, opts = {}) {
   };
   // Only send the key if one is set locally — if your Worker has the
   // ANTHROPIC_API_KEY secret configured, no key needs to live in the browser.
-  if (apiKey) headers['x-api-key'] = apiKey;
-  // No Worker: call Anthropic directly with this device's own key
-  if (!proxyUrl) headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  // A device with its own key calls Anthropic directly, so the key never goes to a
+  // Worker (a family-wide Worker address could be anyone's). Otherwise use the Worker.
+  if (apiKey) { headers['x-api-key'] = apiKey; headers['anthropic-dangerous-direct-browser-access'] = 'true'; }
 
-  const resp = await fetchWithTimeout(proxyUrl || 'https://api.anthropic.com/v1/messages', {
+  const resp = await fetchWithTimeout(apiKey ? 'https://api.anthropic.com/v1/messages' : proxyUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -5728,6 +5774,7 @@ if(!data.groceryExtras) data.groceryExtras=[];
 if(!data.blogs) data.blogs=[];
 if(!data.factHistory) data.factHistory=[];
 if(!data.settings) data.settings={};
+rememberBootCopy();
 initFirebase();
 applyBranding(); applyIntegrations();
 
@@ -5735,7 +5782,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v68'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v69'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

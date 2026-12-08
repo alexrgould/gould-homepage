@@ -257,7 +257,7 @@
           <select id="factVoice" onchange="saveFridgeSettings()" style="flex:1;"><option value="">Device voice fallback (auto)</option></select>
           <button class="btn btn-secondary btn-sm" onclick="testFactVoice()">Test</button>
         </div>
-        <p style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Turn on the cloud voice for natural speech on any device (needs the Google TTS key on your Worker). The device-voice dropdown is the offline fallback.</p>
+        <p class="needs-ai-worker" style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Turn on the cloud voice for natural speech on any device (needs the Google TTS key on your Worker). The device-voice dropdown is the offline fallback.</p>
       </div>
       <a class="btn btn-primary" style="width:100%;display:block;text-align:center;text-decoration:none;box-sizing:border-box;margin-bottom:8px;" href="kitchen.html">🖥️ Open Kitchen Page</a>
       <p style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">For the kitchen iPad: open it, then Share → Add to Home Screen. It opens straight to the display.</p>
@@ -354,7 +354,7 @@
       </div>
     </div>
 
-    <div class="card" style="margin-bottom:16px;">
+    <div class="card needs-ai" style="margin-bottom:16px;">
       <h3 style="margin-bottom:8px;">Parenting Philosophy</h3>
       <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Describe your parenting approach and values. Claude will tailor tips and advice to align with your philosophy.</p>
       <textarea id="parentPhilosophy" placeholder="e.g., We follow gentle/respectful parenting. We try to validate feelings before correcting behavior. We believe in natural consequences over punishment. We want to raise independent, kind humans..." style="width:100%;min-height:100px;padding:10px;border:1px solid var(--border);border-radius:var(--radius);font-size:13px;font-family:inherit;resize:vertical;" onchange="saveParentingPhilosophy()"></textarea>
@@ -502,7 +502,7 @@
     <div class="form-group"><label>Cuisine</label><select id="recipeCuisine"><option value="">Select a cuisine...</option></select></div>
     <div class="form-group"><label>Cook time in minutes (optional)</label><input type="number" id="recipeCookMin" min="0" inputmode="numeric" placeholder="e.g., 30"></div>
     <div class="form-group"><label>Servings (optional)</label><input type="number" id="recipeServings" min="1" inputmode="numeric" placeholder="e.g., 4"></div>
-    <div class="form-group"><label>Appliance</label><select id="recipeAppliance"><option value="auto">Auto-detect from steps</option><option value="oven">Oven</option><option value="sousvide">Sous vide</option><option value="none">None</option></select></div>
+    <div class="form-group needs-oven"><label>Appliance</label><select id="recipeAppliance"><option value="auto">Auto-detect from steps</option><option value="oven">Oven</option><option value="sousvide">Sous vide</option><option value="none">None</option></select></div>
     <div class="form-group"><label>Source URL (optional)</label><input type="url" id="recipeUrl" placeholder="https://..."></div>
     <div class="form-group"><label>Ingredients</label><div id="ingredientRows"></div><button class="btn btn-secondary btn-sm" onclick="addIngredientRow()" style="margin-top:6px;">+ Ingredient</button></div>
     <div class="form-group"><label>Notes</label><textarea id="recipeNotes" placeholder="Step-by-step instructions (one per line) work best for Cook Mode."></textarea></div>

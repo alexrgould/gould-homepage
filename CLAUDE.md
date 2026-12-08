@@ -7,7 +7,7 @@ One codebase, two sites: the personal site (root, `config.js`) for one family, a
 ## Files
 - `index.html`: the main app's markup.
 - `kitchen.html`: standalone kitchen display for the wall iPad. Only the display, cook mode and appliance/music panels. Sets `window.KITCHEN_PAGE = true` before loading `app.js`.
-- `config.js`: everything specific to the personal site (family name, Firebase, Google/Sonos ids, AI/sign-in/oven Worker addresses, default parenting approach). `config.friends.js` is the friends site's version; `manifest.friends.json` and `kitchen-manifest.friends.json` are its neutral home-screen names.
+- `config.js`: everything specific to the personal site (family name, Firebase, Google/Sonos ids, AI/sign-in/oven Worker addresses, default parenting approach). `config.friends.js` is the friends site's version, with its own `storagePrefix` (browser storage) and `familiesCollection` (Firestore) so the two sites, which share one origin, never see each other's families; `manifest.friends.json` and `kitchen-manifest.friends.json` are its neutral home-screen names.
 - `app.js`: all app logic (~5,800 lines), shared by both pages and both sites. `IS_KITCHEN` picks the boot path at the bottom. Guard any DOM lookup that only exists on one page.
 - `app.css`: all styles, shared by both pages.
 - `sw.js`: service worker, network-first, versioned cache. List new files in `ASSETS`.

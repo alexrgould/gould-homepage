@@ -8,6 +8,11 @@ window.APP_CONFIG = {
   // true: the setup screen offers "Start a new family".
   allowNewFamilies: true,
 
+  // Keeps this site's saved data and families separate from the personal site,
+  // which shares the same web address.
+  storagePrefix: 'friends:',
+  familiesCollection: 'friendFamilies',
+
   // Firebase project that stores each family's data (web config, not secret).
   // Each family's data is kept under its own family code.
   firebase: {

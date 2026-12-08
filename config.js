@@ -10,6 +10,11 @@ window.APP_CONFIG = {
   // false: the setup screen only lets people join an existing family code.
   allowNewFamilies: false,
 
+  // Saved-data prefix and Firestore collection for this site's families.
+  // Leave these as they are on the personal site.
+  storagePrefix: '',
+  familiesCollection: 'families',
+
   // Firebase project that stores each family's data (web config, not secret)
   firebase: {
     apiKey: "AIzaSyAiVqsHb1IvnAbYP4uE--9f-bFWl1ScweE",
