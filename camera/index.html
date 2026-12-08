@@ -115,7 +115,7 @@ video#vf.mirror{transform:scaleX(-1)}
   <div id="rvTop"><button class="ib" id="rvClose">Done</button><div id="rvNav"><button class="ib" id="rvPrev">‹</button><button class="ib" id="rvNext">›</button></div></div>
   <div id="rvMedia"></div>
   <div id="rvBar">
-    <div id="rvHint">Choose "Save Image" or "Save Video" to put it in your Photos.</div>
+    <div id="rvHint">Tap Save Image (or Save Video) to put it in your Photos.</div>
     <div class="btns"><button class="save" id="rvSave">Save to Photos</button></div>
     <div class="btns"><button id="rvAll">Save all</button><button id="rvDel">Delete</button></div>
   </div>
@@ -349,7 +349,8 @@ async function takePhoto(){
   if (!blob) return;
   const b=$('blink'); b.style.transition='none'; b.style.opacity=1;
   requestAnimationFrame(()=>{ b.style.transition='opacity .25s'; b.style.opacity=0; });
-  addToGallery(blob, 'image');
+  const item = addToGallery(blob, 'image');
+  quickSave(item);
 }
 
 async function startRec(){
@@ -363,7 +364,7 @@ async function startRec(){
     S.recorder.ondataavailable = e=>{ if(e.data.size) S.chunks.push(e.data); };
     S.recorder.onstop = ()=>{
       const blob = new Blob(S.chunks, {type: S.recorder.mimeType || type || 'video/mp4'});
-      S.recorder=null; addToGallery(blob,'video');
+      S.recorder=null; const it=addToGallery(blob,'video'); S.rvIndex=S.gallery.indexOf(it); showReview();
     };
     if (S.flash){ try { await S.track.applyConstraints({advanced:[{torch:true}]}); } catch(e){} }
     S.recorder.start(1000);
@@ -388,6 +389,16 @@ function addToGallery(blob, kind){
   const item = {blob, kind, url:URL.createObjectURL(blob), name:(kind==='image'?'IMG_':'VID_')+stamp+'.'+ext};
   S.gallery.push(item);
   setThumb();
+  return item;
+}
+async function quickSave(item){
+  const file = new File([item.blob], item.name, {type:item.blob.type});
+  if (navigator.canShare && navigator.canShare({files:[file]})){
+    try { await navigator.share({files:[file]}); return; }
+    catch(e){ if (e.name==='AbortError') return; }
+  }
+  // share sheet not allowed right now: open review so Save is one tap away
+  S.rvIndex = S.gallery.indexOf(item); showReview();
 }
 function setThumb(){
   const t=$('thumb'), last=S.gallery[S.gallery.length-1];
