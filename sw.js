@@ -1,4 +1,6 @@
-const CACHE_NAME = 'meal-planner-v69';
+// The personal and friends sites share one origin's Cache Storage; each keeps its own caches
+const SITE = self.registration && self.registration.scope.endsWith('/friends/') ? 'friends-' : '';
+const CACHE_NAME = SITE + 'meal-planner-v70';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -20,7 +22,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k.startsWith(SITE + 'meal-planner-') && k !== CACHE_NAME).map(k => caches.delete(k)))
     )
   );
   self.clients.claim();
