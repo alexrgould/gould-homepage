@@ -1,7 +1,13 @@
 // ===========================================================================
 // SITE CONFIG — personal values live in config.js (loaded before this file)
 // ===========================================================================
-const CFG = window.APP_CONFIG || {};
+// Without config.js the app would run with sync off and later lose that session's
+// edits, so stop and ask for a reload instead.
+if (!window.APP_CONFIG) {
+  document.body.innerHTML = '<div style="padding:48px 24px;text-align:center;font-family:-apple-system,sans-serif;color:#2c2417;"><h2 style="margin-bottom:8px;">Couldn\'t load the app</h2><p style="color:#7a7060;margin-bottom:18px;">Check your connection and try again.</p><button onclick="location.reload()" style="padding:12px 24px;border-radius:999px;border:none;background:#c45d2c;color:#fff;font-size:16px;">Reload</button></div>';
+  throw new Error('config.js did not load');
+}
+const CFG = window.APP_CONFIG;
 // Both sites share one web address (the friends site lives under /friends/), and
 // browsers keep saved data per address. A site with a storagePrefix keeps its own:
 // every key it saves or reads gets the prefix, so the sites never see each other's
@@ -290,6 +296,7 @@ async function createFamily() {
   const nameEl = document.getElementById('newFamilyName');
   if (nameEl && nameEl.value.trim()) data.settings.familyName = nameEl.value.trim();
   _snapshotSeen = true; // brand-new family: nothing to wait for
+  _lastSynced = {};     // first save sends every section, which creates the family doc
   persistLocal();
   applyBranding(); applyIntegrations();
   if (firebaseReady) {
@@ -5786,7 +5793,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v72'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v73'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

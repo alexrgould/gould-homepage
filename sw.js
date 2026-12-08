@@ -1,6 +1,6 @@
 // The personal and friends sites share one origin's Cache Storage; each keeps its own caches
 const SITE = self.registration && self.registration.scope.endsWith('/friends/') ? 'friends-' : '';
-const CACHE_NAME = SITE + 'meal-planner-v72';
+const CACHE_NAME = SITE + 'meal-planner-v73';
 const ASSETS = [
   './index.html',
   './manifest.json',
