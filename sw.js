@@ -1,6 +1,6 @@
 // The personal and friends sites share one origin's Cache Storage; each keeps its own caches
 const SITE = self.registration && self.registration.scope.endsWith('/friends/') ? 'friends-' : '';
-const CACHE_NAME = SITE + 'meal-planner-v70';
+const CACHE_NAME = SITE + 'meal-planner-v71';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -34,10 +34,13 @@ self.addEventListener('fetch', event => {
   // Only handle GET — let POSTs (Claude proxy, etc.) go straight to the network
   if (event.request.method !== 'GET') return;
 
+  // The personal site's scope contains the friends site; leave those requests to it
+  if (!SITE && url.href.startsWith(self.registration.scope + 'friends/')) return;
+
   // Fonts: cache-first so the serif renders instantly and works offline
   if (url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com') {
     event.respondWith(
-      caches.match(event.request).then(cached => cached || fetch(event.request).then(response => {
+      caches.open(CACHE_NAME).then(c => c.match(event.request)).then(cached => cached || fetch(event.request).then(response => {
         const clone = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         return response;
@@ -68,6 +71,6 @@ self.addEventListener('fetch', event => {
         caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         return response;
       })
-      .catch(() => caches.match(event.request).then(cached => cached || Response.error()))
+      .catch(() => caches.open(CACHE_NAME).then(c => c.match(event.request)).then(cached => cached || Response.error()))
   );
 });

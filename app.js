@@ -60,7 +60,17 @@ function dateKey(d) { const p = n => String(n).padStart(2, '0'); return d.getFul
 function genCode() { const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 10; i++) c += chars[Math.floor(Math.random() * chars.length)]; return c; }
 
 // Persist to localStorage as offline backup
-function persistLocal() { try { LS.setItem('mp_data', JSON.stringify(data)); LS.setItem('mp_family', familyCode); } catch(e) {} }
+let _localSaved = true, _storageFullToasted = false;
+function persistLocal() {
+  try { LS.setItem('mp_data', JSON.stringify(data)); LS.setItem('mp_family', familyCode); _localSaved = true; }
+  catch (e) {
+    _localSaved = false;
+    // Without a matching local copy the synced copy would mislead the next merge
+    try { LS.removeItem('mp_synced'); } catch (e2) {}
+    if (!_storageFullToasted && typeof toast === 'function') { _storageFullToasted = true; toast('This device is out of storage space. Changes still sync while online.'); }
+  }
+  return _localSaved;
+}
 function loadLocal() {
   try {
     const s = LS.getItem('mp_data'); if (s) data = JSON.parse(s);
@@ -81,16 +91,29 @@ let _snapshotSeen = false, _bootCopy = null, _saveFailToasted = false, _listenRe
 function rememberBootCopy() { _bootCopy = {}; SYNC_FIELDS.forEach(f => { _bootCopy[f] = JSON.stringify(_syncFieldValue(f)); }); }
 // The last-synced copy of each section is kept across restarts, so the first
 // snapshot can tell this device's unsynced edits from a copy that is just old.
-function saveSyncedCopy() { try { LS.setItem('mp_synced', JSON.stringify({ code: familyCode, sections: _lastSynced })); } catch (e) {} }
+function saveSyncedCopy() {
+  if (!_localSaved) return; // only alongside a local copy that actually saved
+  try { LS.setItem('mp_synced', JSON.stringify({ code: familyCode, sections: _lastSynced })); } catch (e) { try { LS.removeItem('mp_synced'); } catch (e2) {} }
+}
 function loadSyncedCopy() { try { const s = JSON.parse(LS.getItem('mp_synced') || 'null'); return s && s.code === familyCode ? (s.sections || {}) : {}; } catch (e) { return {}; } }
 // Three-way merge of one section: base = last synced, mine = this device, theirs = server.
 // Unchanged here: take the server's. Changed only here: keep mine. Changed on both:
 // the server wins, plus items this device added (matched by id, name or text).
-function merge3(base, mine, theirs) {
+function mergeKey(x) {
+  if (typeof x === 'string') return 's:' + x;
+  if (!x || typeof x !== 'object') return null;
+  if (x.id) return 'id:' + x.id;
+  if (x.name != null) return 'n:' + x.name;                                     // recipes' ingredients, staples, extras, blogs
+  if (x.recipeId) return 'r:' + x.recipeId + '|' + (x.date || '') + '|' + (x.added || ''); // usage history, plan entries
+  if (x.date) return 'd:' + x.date + '|' + (x.mode || '') + '|' + (x.restaurant || '');    // DoorDash orders
+  return null;
+}
+function merge3(base, mine, theirs, byPosition) {
   const s = JSON.stringify;
   if (s(mine) === s(base)) return theirs;
   if (s(theirs) === s(base) || s(mine) === s(theirs)) return mine;
-  const keyOf = x => (x && typeof x === 'object') ? (x.id || x.name || null) : (typeof x === 'string' ? x : null);
+  if (byPosition) return theirs; // e.g. kids: a rename isn't a new child; the server wins
+  const keyOf = mergeKey;
   if (Array.isArray(mine) && Array.isArray(theirs)) {
     if (mine.concat(theirs).some(x => keyOf(x) == null)) return theirs;
     const inTheirs = new Set(theirs.map(keyOf)), inBase = new Set((Array.isArray(base) ? base : []).map(keyOf));
@@ -257,7 +280,8 @@ function startListening() {
 }
 function startListeningNow() {
   if (unsubscribe) unsubscribe();
-  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
+  // includeMetadataChanges: so we hear when the server confirms the cached copy
+  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot({ includeMetadataChanges: true }, doc => {
     _listenRetry = 0;
     if (!doc.exists) {
       // The server says this family has no doc yet (its first save never landed).
@@ -266,6 +290,9 @@ function startListeningNow() {
       return;
     }
     const first = !_snapshotSeen;
+    // The first event is usually this device's own cached copy. Keep showing local
+    // data and wait for the server's copy before merging or saving anything.
+    if (first && doc.metadata && doc.metadata.fromCache) return;
     // Skip incoming snapshots while a local save is in flight — prevents race condition
     // where old remote data overwrites a recent local change before it's been saved
     if (savePending && !first) { console.log('[Sync] Skipping snapshot — local save pending'); return; }
@@ -279,13 +306,13 @@ function startListeningNow() {
       SYNC_FIELDS.forEach(f => {
         const theirs = remote[f] || blank[f];
         const baseStr = base[f] !== undefined ? base[f] : (_bootCopy ? _bootCopy[f] : undefined);
-        const merged = merge3(baseStr !== undefined ? JSON.parse(baseStr) : undefined, _syncFieldValue(f), theirs);
+        const merged = merge3(baseStr !== undefined ? JSON.parse(baseStr) : undefined, _syncFieldValue(f), theirs, f === 'children');
         if (JSON.stringify(merged) !== JSON.stringify(theirs)) keptLocal = true;
         data[f] = merged;
       });
       SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
-      saveSyncedCopy();
       persistLocal();
+      saveSyncedCopy();
       applyBranding(); applyIntegrations();
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
@@ -294,7 +321,6 @@ function startListeningNow() {
       return;
     }
     SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
-    saveSyncedCopy();
     // Only update if data actually changed (avoid echo from our own save)
     const pick = src => JSON.stringify(SYNC_FIELDS.map(f => src[f]));
     if (pick(remote) !== pick(data)) {
@@ -305,6 +331,7 @@ function startListeningNow() {
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
     }
+    saveSyncedCopy();
   }, err => {
     console.log('Listen error:', err);
     // Try again with backoff (sign-in may still be finishing, or the network dropped)
@@ -367,8 +394,8 @@ async function joinFamily() {
     _snapshotSeen = true;
   }
   familyCode = code;
-  saveSyncedCopy();
   persistLocal();
+  saveSyncedCopy();
   applyBranding(); applyIntegrations();
   if (firebaseReady) startListening();
   showApp();
@@ -5834,7 +5861,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v70'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v71'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {
