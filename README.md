@@ -146,9 +146,9 @@ gould-homepage/
   sw.js               # Service worker (network-first caching)
   manifest.json       # PWA manifest for install-to-homescreen
   kitchen-manifest.json # Home-screen manifest for the kitchen page
-  claude-worker.js    # Cloudflare Worker source for Claude API proxy
-  anova-proxy-worker.js # Cloudflare Worker: keeps the Anova token out of the browser
-  rss-test.html       # Standalone RSS feed service diagnostic tool
+  workers/family-worker.js # Cloudflare Worker: AI, natural voice, Google/Sonos sign-in, Sonos controls, page fetching
+  firestore.rules     # Firestore security rules (paste into the Firebase console)
+  docs/self-hosting.md # How a friend forks and runs their own copy
   README.md           # This file
 ```
 
@@ -182,7 +182,7 @@ User taps checkbox → persist() sets savePending=true → debounce 600ms → sa
 ```
 
 **Claude API via Cloudflare Worker:**
-Browser can't call the Anthropic API directly (CORS). A tiny Cloudflare Worker (`claude-worker.js`) acts as a CORS proxy — it forwards POST requests to `api.anthropic.com/v1/messages` and adds the necessary CORS headers to the response.
+A device with its own API key calls `api.anthropic.com` directly. For family-wide AI, the Cloudflare Worker (`workers/family-worker.js`) forwards the app's requests to `api.anthropic.com/v1/messages` with the key stored on the Worker. It passes on only the kind of request the app makes (Claude models, text and photos, capped answer length).
 
 **RSS Feed Fetching (multi-strategy):**
 1. Try RSS-to-JSON services (rss2json.com, feed2json)
@@ -215,7 +215,7 @@ Every merge to `main` publishes both. One-time setup steps are in `docs/friends-
 
 ### 3. Claude AI + OAuth routes (the Worker)
 
-`claude-worker.js` is one Cloudflare Worker that handles three jobs: proxying the Anthropic API (with `ANTHROPIC_API_KEY` as a Secret), exchanging/refreshing Google Calendar tokens (`GOOGLE_CLIENT_SECRET`), and exchanging/refreshing + proxying Sonos (`SONOS_CLIENT_ID`, `SONOS_CLIENT_SECRET`, from [integration.sonos.com](https://integration.sonos.com) — register the app URL as the redirect URI there). Paste the file over the existing worker and add whichever secrets you use.
+`workers/family-worker.js` is one Cloudflare Worker for everything the browser can't do alone: the Anthropic proxy (`ANTHROPIC_API_KEY`), the natural reading voice (`GOOGLE_TTS_API_KEY`), Google Calendar token exchange and refresh (`GOOGLE_CLIENT_SECRET`), Sonos token exchange, refresh and controls (`SONOS_CLIENT_ID`, `SONOS_CLIENT_SECRET`, from [integration.sonos.com](https://integration.sonos.com); register the app URL as the redirect URI there), and fetching recipe pages and blog feeds for import (`/fetch`). Paste the file over the Worker's code and add whichever secrets you use. The plain-text variable `ALLOWED_ORIGIN` (your site's origin, e.g. `https://yourusername.github.io`) is required: the Worker refuses everything else until it's set. Open the Worker's address in a browser to see which features are set up. Full walkthrough: `docs/self-hosting.md`, section 7.
 
 ### 3b. Claude AI (optional — enables smart features)
 
@@ -224,15 +224,16 @@ Quickest: get an API key from [console.anthropic.com](https://console.anthropic.
 With a Worker instead (keeps the key off your devices, adds the natural reading voice; set `aiWorkerUrl` in `config.js`, or enter the address in Settings for one family):
 
 1. Get an API key from [console.anthropic.com](https://console.anthropic.com)
-2. Deploy `claude-worker.js` to [Cloudflare Workers](https://dash.cloudflare.com) (free tier, 100k requests/day):
+2. Deploy `workers/family-worker.js` to [Cloudflare Workers](https://dash.cloudflare.com) (free tier, 100k requests/day):
    - Go to Workers & Pages → Create → "Hello World" template
-   - Replace the code with the contents of `claude-worker.js`
+   - Replace the code with the contents of `workers/family-worker.js`
    - Deploy and copy the worker URL
 3. Store the API key on the Worker (recommended):
    - Worker → Settings → Variables and Secrets → Add → Type: **Secret**
    - Name: `ANTHROPIC_API_KEY`, Value: your `sk-ant-...` key
    - The key never touches the browser, and the app's API key field can stay empty
-   - Optional: add `ALLOWED_ORIGIN` (plain text variable) set to your site origin, e.g. `https://yourusername.github.io`, so only your app can use the proxy
+   - Required: add `ALLOWED_ORIGIN` (plain text variable) set to your site origin, e.g. `https://yourusername.github.io`, so only your app can use the Worker
+   - Give the key a monthly spend limit in the Anthropic Console (the Worker's address is public)
 4. In the app's **Settings → Claude AI**:
    - Paste the Cloudflare Worker URL (API key only needed if you skipped step 3)
    - Choose your preferred model per feature
@@ -245,7 +246,7 @@ With a Worker instead (keeps the key off your devices, adds the natural reading 
 3. Create an **OAuth 2.0 Client ID** (Web application type)
 4. Add your GitHub Pages URL as an authorized JavaScript origin, AND add the full app URL (e.g. `https://you.github.io/repo-name/`) under **Authorized redirect URIs**
 5. Put your client ID in `googleClientId` in `config.js`
-6. For a connection that survives more than an hour: copy the OAuth client's **Client secret** and add it to the Cloudflare Worker as a Secret named `GOOGLE_CLIENT_SECRET` (see `claude-worker.js`). The app then uses refresh tokens through the Worker and stays connected indefinitely. Without it, the app falls back to the old hourly browser flow.
+6. For a connection that survives more than an hour: copy the OAuth client's **Client secret** and add it to the Cloudflare Worker as a Secret named `GOOGLE_CLIENT_SECRET` (see `workers/family-worker.js`). The app then uses refresh tokens through the Worker and stays connected indefinitely. Without it, the app falls back to the old hourly browser flow.
 
 ### 5. USDA Nutrition API (optional)
 
@@ -307,15 +308,15 @@ python3 -m http.server 8000
 npx serve .
 ```
 
-### Testing RSS Feeds
+### Recipe import and RSS feeds
 
-Open `rss-test.html` in a browser to test which RSS-to-JSON services and CORS proxies are working. This runs entirely client-side — the results depend on your browser and network.
+Recipe-link import and blog feeds first go through the family's Worker (`GET /fetch?url=`) when `connectWorkerUrl` is set, then fall back to free public proxies, which come and go.
 
 ---
 
 ## Privacy & Security
 
-- **No server-side code** — the app is entirely client-side
-- **API keys stay in your browser** — stored in `localStorage`, never sent anywhere except directly to their respective APIs (via CORS proxy for Claude)
+- **Almost no server-side code**: the app is static files; the one Cloudflare Worker holds the secret keys
+- **Device API keys stay in your browser**: stored in `localStorage`, sent only to their own APIs
 - **Firebase data** is scoped to your family code — only people with the code can read/write
-- **The Cloudflare Worker** only forwards requests to Anthropic's API — it doesn't log or store anything
+- **The Cloudflare Worker** forwards requests to Anthropic, Google, Sonos and recipe sites; it doesn't log or store anything

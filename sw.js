@@ -1,6 +1,6 @@
 // The personal and friends sites share one origin's Cache Storage; each keeps its own caches
 const SITE = self.registration && self.registration.scope.endsWith('/friends/') ? 'friends-' : '';
-const CACHE_NAME = SITE + 'meal-planner-v74';
+const CACHE_NAME = SITE + 'meal-planner-v75';
 const ASSETS = [
   './index.html',
   './manifest.json',
@@ -55,7 +55,8 @@ self.addEventListener('fetch', event => {
       url.hostname.includes('google.com') ||
       url.hostname.includes('gstatic') ||
       url.hostname.includes('workers.dev') ||
-      url.hostname.includes('allorigins')) {
+      /allorigins|corsproxy|codetabs|everyorigin|cors\.sh|rss2json|toptal/.test(url.hostname) ||
+      (url.origin !== self.location.origin && url.searchParams.has('url'))) { // recipe pages and feeds fetched for import
     return;
   }
 
@@ -67,6 +68,10 @@ self.addEventListener('fetch', event => {
   event.respondWith(
     fetch(req)
       .then(response => {
+        // An error from our own server (e.g. mid-deploy): use the last good copy, and never store the error
+        if (url.origin === self.location.origin && !response.ok) {
+          return caches.open(CACHE_NAME).then(c => c.match(event.request)).then(cached => cached || response);
+        }
         const clone = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         return response;
