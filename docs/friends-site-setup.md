@@ -12,7 +12,7 @@ Every change merged to `main` updates both. Nothing to sync.
 1. GitHub: repo Settings → Pages → Build and deployment → Source: **GitHub Actions**. From then on, `.github/workflows/pages.yml` publishes both sites on every merge. Check the Actions tab for a green "Deploy sites" run, then open both links.
 2. Google Cloud (Calendar sign-in): APIs & Services → Credentials → your OAuth client → Authorized redirect URIs → add `https://alexrgould.github.io/gould-homepage/friends/`. The JavaScript origin is the same as yours, so nothing else changes.
 3. Google Cloud consent screen: if the publishing status is "Testing", either add each friend's Google account under Test users, or click "Publish app" so sign-ins don't expire every 7 days.
-4. Sonos developer portal (integration.sonos.com): on your integration, add the redirect URI `https://alexrgould.github.io/gould-homepage/friends/`.
+4. Sonos: nothing to change. Sonos allows one return address per key, so the friends site signs in through your registered address and your site passes it on.
 5. Firebase console → Firestore Database → Rules. Friends' families are stored in their own collection, `friendFamilies`, so your family list never mixes with theirs. Find the block that starts `match /families/{...}` (including any `backups` rule inside it), copy the whole block, paste it below, change `families` to `friendFamilies` in the copy, and click Publish. If your rules already allow every collection, skip this step.
 
 Nothing to change in Cloudflare: the friends site has the same web address origin as yours.
