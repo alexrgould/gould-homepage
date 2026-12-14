@@ -55,7 +55,8 @@ self.addEventListener('fetch', event => {
       url.hostname.includes('google.com') ||
       url.hostname.includes('gstatic') ||
       url.hostname.includes('workers.dev') ||
-      url.hostname.includes('allorigins')) {
+      /allorigins|corsproxy|codetabs|everyorigin|cors\.sh|rss2json|toptal/.test(url.hostname) ||
+      (url.origin !== self.location.origin && url.searchParams.has('url'))) { // recipe pages and feeds fetched for import
     return;
   }
 

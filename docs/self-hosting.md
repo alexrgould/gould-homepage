@@ -209,10 +209,11 @@ The Worker is a small program that runs on Cloudflare's servers. It holds your s
 
 - Google Calendar sign-in: swaps Google's sign-in code for access, using your client secret.
 - Sonos sign-in and controls.
+- Recipe import from a web link, and recipe blog feeds: it fetches the page for the app, which browsers don't allow a page to do directly.
 - Family-wide AI, so nobody has to paste a key on each device (optional).
 - The natural reading voice on the kitchen display (optional).
 
-It's in your repo at `workers/family-worker.js`. You only need it for Calendar, Sonos, family-wide AI or the natural voice.
+It's in your repo at `workers/family-worker.js`. You need it for Calendar, Sonos, family-wide AI and the natural voice. Recipe import and blog feeds work without it, through free public services, but those come and go.
 
 ### Deploy it
 
@@ -220,7 +221,9 @@ It's in your repo at `workers/family-worker.js`. You only need it for Calendar, 
 2. Workers & Pages -> Create -> Create Worker (the "Hello World" starter). Name it, for example `family-worker`, and click Deploy.
 3. Click Edit code. Delete everything in the editor, paste the whole of `workers/family-worker.js`, and click Deploy.
 4. Note its address, for example `https://family-worker.yourname.workers.dev`. That's `YOUR-WORKER`.
-5. Lock it to your site: Settings -> Variables and Secrets -> Add. Type: Text. Name: `ALLOWED_ORIGIN`. Value: `https://YOURNAME.github.io` (no slash at the end, no repo name). Save and deploy. Without this, any website could use your keys through the Worker.
+5. Lock it to your site: Settings -> Variables and Secrets -> Add. Type: Text. Name: `ALLOWED_ORIGIN`. Value: `https://YOURNAME.github.io` (no repo name). Save and deploy. The Worker refuses everything until this is set, so other websites can't use your keys.
+
+   Every GitHub Pages site under your account shares this address, and the browser storage that goes with it (sign-ins, family code, any pasted AI key). Don't publish pages you don't trust under the same account.
 6. In `config.js`, set `connectWorkerUrl` to `https://YOUR-WORKER`, and `aiWorkerUrl` too if you want family-wide AI (section 10). Commit.
 
 ### Add secrets as you go
@@ -240,10 +243,10 @@ Each feature switches on when its secret is added. Add them in Settings -> Varia
 Open `https://YOUR-WORKER` in a browser. You'll see something like:
 
 ```json
-{"ok":true,"ai":false,"googleCalendar":true,"sonos":true,"naturalVoice":false,"originLock":["https://yourname.github.io"]}
+{"ok":true,"ai":false,"googleCalendar":true,"sonos":true,"naturalVoice":false,"recipeImport":true,"originLock":["https://yourname.github.io"]}
 ```
 
-Each `true` means that feature's secrets are in place. It never shows the secrets themselves.
+Each `true` means that feature's secrets are in place. It never shows the secrets themselves. If `originLock` says it's not set, go back to step 5.
 
 ## 8. Google Calendar
 
@@ -278,12 +281,14 @@ Lets the app play your Sonos favorites, change volume, run music scenes and shuf
 
 ## 10. AI (Claude)
 
-Optional. Without it the AI buttons simply don't appear. Get an API key at https://console.anthropic.com (API keys -> Create key). It's billed to your Anthropic account, separately from any claude.ai subscription. Set a monthly spend limit under Settings -> Limits.
+Optional. Without it the AI buttons simply don't appear. Get an API key at https://console.anthropic.com. It's billed to your Anthropic account, separately from any claude.ai subscription.
+
+Cap what it can cost: in the Console, create a workspace just for this (for example "Family homepage"), give it a monthly spend limit (for example $20), and create the API key inside that workspace. Leave automatic credit reload off. The menu names may differ slightly from these.
 
 Pick one:
 
 - Option A, a key on each device (no Worker needed): paste the key in Settings -> Claude AI on each phone or iPad that should have AI. It stays on that device. The kitchen iPad needs it too if you want AI-written kids' facts there.
-- Option B, family-wide through the Worker: add the key to the Worker as the secret `ANTHROPIC_API_KEY`, and set `aiWorkerUrl` in `config.js` to `https://YOUR-WORKER`. Every device in your family gets AI with nothing to paste, the key never touches a device, and the natural voice becomes available (section 11). Make sure `ALLOWED_ORIGIN` is set (section 7).
+- Option B, family-wide through the Worker: add the key to the Worker as the secret `ANTHROPIC_API_KEY`, and set `aiWorkerUrl` in `config.js` to `https://YOUR-WORKER` (the full address, no slash at the end). Every device in your family gets AI with nothing to paste, the key never touches a device, and the natural voice becomes available (section 11). The Worker only passes on the kind of requests the app makes, with answers capped in length, but its address is public, so keep the spend limit.
 
 Settings -> Claude AI also lets you pick a faster or more thoughtful model for each feature.
 
@@ -294,14 +299,15 @@ Optional, and only with option B above. The kitchen display can read the kids' f
 1. In Google Cloud (any project), turn on billing for the project (Text-to-Speech has a monthly free tier, but needs billing turned on).
 2. APIs & Services -> Library -> "Cloud Text-to-Speech API" -> Enable.
 3. APIs & Services -> Credentials -> Create credentials -> API key. Edit it: API restrictions -> Restrict key -> Cloud Text-to-Speech API. Save.
-4. Add it to the Worker as the secret `GOOGLE_TTS_API_KEY`.
-5. On the kitchen iPad: Settings -> Kitchen Display -> turn on "Use natural cloud voice (Google)" and pick a voice.
+4. Cap it: APIs & Services -> Cloud Text-to-Speech API -> Quotas, and lower the requests per minute to about 5. A budget alert under Billing is worth adding too, but it only warns; the quota is what stops spending.
+5. Add the key to the Worker as the secret `GOOGLE_TTS_API_KEY`.
+6. On the kitchen iPad: Settings -> Kitchen Display -> turn on "Use natural cloud voice (Google)" and pick a voice.
 
 ## 12. Smaller extras
 
 - Nutrition estimates: get a free key at https://fdc.nal.usda.gov/api-key-signup and paste it in Settings -> Nutrition Estimates (per device).
 - Weather needs no key. Set a town in Settings -> Weather Location, or allow location access.
-- Recipe blogs and recipe-link import use free public services. They sometimes go down or change; the app shows an error and carries on.
+- Recipe-link import and recipe blogs go through your Worker's `/fetch` route when `connectWorkerUrl` is set, and fall back to free public services otherwise. The public ones sometimes go down; the app shows an error and carries on. Some sites block automated visitors; add those recipes by hand.
 - The Anova oven controls stay hidden while `ovenWorkerUrl` is empty. The oven relay isn't included here.
 
 ## 13. Changing the code
@@ -324,7 +330,7 @@ Optional, and only with option B above. The kitchen display can read the kids' f
 
 ### Rules that matter
 
-- Bump the version with every change to the app's files. In `sw.js`, change `CACHE_NAME = SITE + 'meal-planner-v74'` to the next number, and change `APP_VERSION = 'v74'` near the bottom of `app.js` to match. Without this, phones keep running the old copy. Settings -> Sync shows which version a device has.
+- Bump the version with every change to the app's files. In `sw.js`, raise the number in `CACHE_NAME = SITE + 'meal-planner-vN'` by one, and change `APP_VERSION = 'vN'` near the bottom of `app.js` to match. Without this, phones keep running the old copy. Settings -> Sync shows which version a device has.
 - If you add a new file the app needs, add it to `ASSETS` in `sw.js`.
 - Keep family-specific values in `config.js`, not in `app.js` or the HTML.
 - Secrets go on the Worker, never in the repo. The repo is public.
@@ -367,7 +373,10 @@ On your repo's main page, click Sync fork -> Update branch. If GitHub reports co
 | "Add your Sonos Client ID first" | `sonosClientId` is empty in `config.js`. |
 | "Sonos session expired" | Settings -> Sonos -> Connect Sonos again. |
 | AI: "Invalid or missing API key" | Option A: check the key pasted in Settings -> Claude AI. Option B: add `ANTHROPIC_API_KEY` to the Worker. |
-| Worker answers "Origin not allowed" | `ALLOWED_ORIGIN` must be exactly `https://YOURNAME.github.io`, with no path and no slash at the end. |
+| "ALLOWED_ORIGIN is not set on the Worker" | Add it (section 7, step 5). The Worker refuses everything until it's set. |
+| "Origin not allowed" | `ALLOWED_ORIGIN` doesn't match the address the app is opened from. Use `https://YOURNAME.github.io`; add `http://localhost:8000` after a comma for local testing. |
+| AI: "This Worker only forwards the app's own requests" | You changed how the app calls Claude (a new model name, tools, or a new kind of content). Allow it in `workers/family-worker.js` and paste the Worker into Cloudflare again. |
+| Recipe import: "No structured recipe data found" | The page has no standard recipe data, or the site blocked the request. Add it by hand, or try the recipe's printable page. |
 | Changes don't show up | Close and reopen the app twice. Check Settings -> Sync for the version, and that you bumped it (section 13). |
 | The kitchen iPad shows "This device isn't connected" | It's a separate home screen app with its own storage. Tap Open the main app and join (section 5, step 5). |
 
@@ -385,5 +394,6 @@ Costs for one family are normally zero apart from AI:
 Security, in plain terms:
 - Your family code works like a password. Anyone with it can open and change your family's data, so share it only with your household.
 - Nothing in the repo is secret. The secret keys live only on the Worker.
-- `ALLOWED_ORIGIN` stops other websites from using your Worker. It doesn't stop someone determined who writes their own script, so keep a spend limit on your Anthropic account.
+- `ALLOWED_ORIGIN` stops other websites from using your Worker. It doesn't stop someone determined who writes their own script, which is why the AI key gets its own spend limit and the voice key a quota.
 - Google and Sonos sign-ins are per person and per device. The Worker passes them through without storing them.
+- If a phone or iPad is lost: remove the app's access at https://myaccount.google.com/permissions, connect Sonos again from another device (or remove the integration in the Sonos app), and if that device had an AI key pasted in, delete that key in the Anthropic Console.

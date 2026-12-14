@@ -12,7 +12,8 @@ One codebase, two sites: the personal site (root, `config.js`) for one family, a
 - `app.css`: all styles, shared by both pages.
 - `sw.js`: service worker, network-first, versioned cache. List new files in `ASSETS`.
 - `manifest.json`, `kitchen-manifest.json`: PWA manifests (the kitchen one starts at `kitchen.html`).
-- README mentions `claude-worker.js`, `anova-proxy-worker.js`, `firestore.rules`, and `rss-test.html`, but they are not in this repo. They are deployed separately (Cloudflare Workers, Firebase console).
+- `workers/family-worker.js`: the Cloudflare Worker (AI proxy, `/tts`, Google and Sonos token swaps, `/sonos/api`, `/fetch` for recipe import and feeds). It is deployed by pasting it into Cloudflare, not by merging. Keep it wire-compatible with what `app.js` sends; its AI route only forwards Claude models with text/base64-image content, so widen that check when `callClaude()` gains new request fields. `firestore.rules` is pasted into the Firebase console. The Anova oven Worker is not in this repo.
+- `docs/self-hosting.md`: how a friend forks and runs their own copy. Update it when setup steps, config keys or Worker secrets change.
 
 ## Rules for every change
 - Any change to the app files ships with a version bump: `CACHE_NAME` in `sw.js` (`meal-planner-vN`) and `APP_VERSION` near the bottom of `app.js` (`'vN'`) must match. Otherwise installed devices keep the old cached app.
