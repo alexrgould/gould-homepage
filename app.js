@@ -5,6 +5,7 @@
 // edits, so stop and ask for a reload instead.
 if (!window.APP_CONFIG) {
   document.body.innerHTML = '<div style="padding:48px 24px;text-align:center;font-family:-apple-system,sans-serif;color:#2c2417;"><h2 style="margin-bottom:8px;">Couldn\'t load the app</h2><p style="color:#7a7060;margin-bottom:18px;">Check your connection and try again.</p><button onclick="location.reload()" style="padding:12px 24px;border-radius:999px;border:none;background:#c45d2c;color:#fff;font-size:16px;">Reload</button></div>';
+  setTimeout(() => location.reload(), 30000); // try again on its own, e.g. on the kitchen iPad
   throw new Error('config.js did not load');
 }
 const CFG = window.APP_CONFIG;
@@ -3097,6 +3098,7 @@ async function tryJsonServices(feedUrl) {
 // Strategy 2: Fetch raw XML via CORS proxy and parse client-side
 async function tryDirectXmlFetch(feedUrl) {
   const proxies = [
+    ...(getConnectUrl() ? [{ name: 'your Worker', mk: ownFetchUrl }] : []),
     { name: 'corsproxy.io', mk: u => `https://corsproxy.io/?${encodeURIComponent(u)}` },
     { name: 'allorigins', mk: u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}` },
     { name: 'codetabs', mk: u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}` },
@@ -3118,6 +3120,8 @@ async function tryDirectXmlFetch(feedUrl) {
 
 // Try to fetch a feed using all strategies
 async function tryFetchFeed(feedUrl) {
+  // With the family's own Worker, raw XML through it is the most reliable route
+  if (getConnectUrl()) { const own = await tryDirectXmlFetch(feedUrl); if (own) return own; }
   // Strategy 1: JSON services (fastest, most reliable if they're up)
   let items = await tryJsonServices(feedUrl);
   if (items) return items;
@@ -3284,8 +3288,12 @@ function openUrlImport() { document.getElementById('urlImportModal').classList.a
 function closeUrlImport() { document.getElementById('urlImportModal').classList.remove('open'); }
 function setImportStatus(msg,type) { const el=document.getElementById('importStatus'); el.textContent=msg; el.className='import-status'+(type?' '+type:''); }
 
+// The family's own Worker can fetch a web page for the app (GET /fetch?url=). It's the
+// reliable route; the free public proxies below are a fallback and come and go.
+function ownFetchUrl(u) { const w = getConnectUrl(); return w ? w + '/fetch?url=' + encodeURIComponent(u) : ''; }
 async function fetchViaProxy(url) {
   const proxies = [
+    ...(getConnectUrl() ? [ownFetchUrl] : []),
     u => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
     u => `https://corsproxy.io/?${encodeURIComponent(u)}`,
     u => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}`,
@@ -3295,9 +3303,12 @@ async function fetchViaProxy(url) {
   let lastErr = null;
   for (const mkUrl of proxies) {
     try {
-      const resp = await fetch(mkUrl(url), {signal: AbortSignal.timeout(12000), headers: {'x-requested-with': 'XMLHttpRequest'}});
+      // No custom headers: they make the browser ask each proxy for permission first, which some refuse
+      const resp = await fetch(mkUrl(url), {signal: AbortSignal.timeout(12000)});
       if (!resp.ok) { lastErr = new Error('HTTP '+resp.status); continue; }
       const text = await resp.text();
+      // An older Worker without /fetch answers with something else; move on to the next route
+      if (mkUrl === ownFetchUrl && !/<(html|head|body|!doctype)/i.test(text.slice(0, 5000))) { lastErr = new Error('Worker has no /fetch'); continue; }
       // everyorigin wraps in JSON
       if (mkUrl.toString().includes('everyorigin')) {
         try { const j = JSON.parse(text); return j.html || j.contents || text; } catch(e) { return text; }
@@ -5802,7 +5813,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v74'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v75'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {
