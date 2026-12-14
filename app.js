@@ -5637,7 +5637,12 @@ async function handleSonosRedirect() {
       body: JSON.stringify({ grant_type: 'authorization_code', code, redirect_uri: sonosReturnUri() }) });
     const t = await res.json();
     if (t.access_token) { t.expires_at = Date.now() + (t.expires_in || 3600) * 1000; setSonosTokens(t); toast('Sonos connected'); }
-    else toast('Sonos connect failed');
+    else {
+      // Say why: invalid_client = the Worker's SONOS_CLIENT_ID / SONOS_CLIENT_SECRET don't match this key
+      const why = String(t.error_description || t.error || t.message || '').slice(0, 120);
+      toast('Sonos connect failed' + (why ? ': ' + why : ''));
+      setSonosStatus('Sign-in failed' + (why ? ': ' + why : '') + '. Check the Worker\'s SONOS_CLIENT_ID and SONOS_CLIENT_SECRET match key ' + getSonosClientId().slice(0, 8) + '…');
+    }
   } catch (e) { toast('Sonos connect error'); }
   history.replaceState({}, '', sonosRedirectUri());
 }
