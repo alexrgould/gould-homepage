@@ -48,16 +48,18 @@ body { background: var(--bg); overflow: hidden; }
       <div class="fm-clock" id="fmClock"></div>
       <div class="fm-date" id="fmDate"></div>
     </div>
-    <div class="fm-weather-hero" id="fmWeatherHero"></div>
-  </div>
-  <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px;flex-wrap:wrap;">
-    <div id="fmSonosRow" style="display:flex;gap:10px;"></div>
-    <button class="fm-app-chip" id="fmAppChip" onclick="openFridgeAppliances()">🔥 Appliances</button>
-    <a class="fm-app-chip" href="./" style="text-decoration:none;">Full app</a>
+    <div class="fm-top-right">
+      <div class="fm-weather-hero" id="fmWeatherHero"></div>
+      <div class="fm-chips">
+        <div id="fmSonosRow" style="display:flex;gap:10px;"></div>
+        <button class="fm-app-chip" id="fmAppChip" onclick="openFridgeAppliances()">🔥 Appliances</button>
+        <a class="fm-app-chip" href="./" style="text-decoration:none;">Full app</a>
+      </div>
+    </div>
   </div>
   <div class="fm-forecast" id="fmForecast"></div>
   <div class="fm-grid" id="fmGrid"></div>
-  <div class="fm-fact" id="fmFact" style="display:none;"></div>
+  <div class="fm-weekahead" id="fmWeekAhead"></div>
 </div>
 
 <!-- KITCHEN DISPLAY — AMBIENT SCREENSAVER -->

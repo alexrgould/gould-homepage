@@ -4623,7 +4623,7 @@ function speakCurrentStep() {
 // ===========================================================================
 // FRIDGE DISPLAY MODE
 // ===========================================================================
-let _fmTimer = null, _fmRefresh = null, _fmRotate = null, _fmSaverCheck = null, _fmDrift = null;
+let _fmTimer = null, _fmRefresh = null, _fmSaverCheck = null, _fmDrift = null;
 function fridgeOpen() { const el = document.getElementById('fridgeMode'); return !!(el && el.classList.contains('open')); }
 
 function openFridgeMode() {
@@ -4631,7 +4631,6 @@ function openFridgeMode() {
   renderFridgeMode();
   _fmTimer = setInterval(renderFridgeClock, 15000);
   _fmRefresh = setInterval(() => { fetchWeather(); fetchCalendarEvents(); renderFridgeMode(); }, 5 * 60 * 1000);
-  _fmRotate = setInterval(rotateFridgeCards, 45000);
   _fmSaverCheck = setInterval(checkFridgeSaver, 30000);
   fmNoteActivity();
   acquireCookWakeLock(); // keep the display awake too
@@ -4641,8 +4640,8 @@ function openFridgeMode() {
 
 function closeFridgeMode() {
   document.getElementById('fridgeMode').classList.remove('open');
-  clearInterval(_fmTimer); clearInterval(_fmRefresh); clearInterval(_fmRotate); clearInterval(_fmSaverCheck);
-  hideFridgeAmbient();
+  clearInterval(_fmTimer); clearInterval(_fmRefresh); clearInterval(_fmSaverCheck);
+  hideFridgeAmbient(); closeFridgeDay();
   if (_cookWakeLock && !_cook) { _cookWakeLock.release().catch(()=>{}); _cookWakeLock = null; }
   try { LS.removeItem('mp_fridge_mode'); } catch(e) {}
 }
@@ -4900,18 +4899,26 @@ function maybeReadFactAloud(now) {
   }
 }
 
-// --- Card rotation state ---
-let _fmRotIdx = 0, _fmAnimateNext = false;
-function rotateFridgeCards() {
-  if (document.hidden) return;
-  if (document.getElementById('fmAmbient').classList.contains('open')) return;
-  if (!document.getElementById('fridgeMode').classList.contains('open')) return;
-  const gIn = document.getElementById('fmGroceryInput');
-  if (gIn && (gIn.value || document.activeElement === gIn)) return; // don't yank a half-typed item away
-  _fmRotIdx = (_fmRotIdx + 1) % 3;
-  _fmAnimateNext = true;
-  renderFridgeMode();
+// --- Kitchen display helpers ---
+// What's for dinner on a day: {kind:'cook', recipe}, {kind:'doordash'|'eatingout', order}, or null
+function fmDinnerOn(k) {
+  const dd = (data.doordash || { orders: [] }).orders.find(o => o.date === k);
+  if (dd) return { kind: dd.mode === 'eatingout' ? 'eatingout' : 'doordash', order: dd };
+  const m = (data.mealPlan[k] || [])[0];
+  const r = m ? data.recipes.find(x => x.id === m.recipeId) : null;
+  return r ? { kind: 'cook', recipe: r } : null;
 }
+// Calendar events on a local day, including every day of a multi-day all-day event; all-day first
+function fmEventsOn(k) {
+  return (gcalEvents || []).filter(ev => {
+    const s0 = (ev.start || '').substring(0, 10);
+    if (ev.allDay) { const e0 = (ev.end || '').substring(0, 10); return s0 <= k && (e0 ? k < e0 : k === s0); } // end is exclusive
+    return ev.start && dateKey(new Date(ev.start)) === k;
+  }).sort((a, b) => (a.allDay !== b.allDay) ? (a.allDay ? -1 : 1) : (new Date(a.start) - new Date(b.start)));
+}
+function gcalConnected() { return !!(gcalToken || LS.getItem('gcal_token_v2') || LS.getItem('gcal_token')); }
+function fmShortTime(d) { let h = d.getHours(); const m = d.getMinutes(), ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap; }
+function fmDayOffset(n) { const d = new Date(); d.setDate(d.getDate() + n); return d; }
 
 function renderFridgeMode() {
   renderFridgeClock();
@@ -4922,16 +4929,16 @@ function renderFridgeMode() {
   const tonight = meals.length ? data.recipes.find(r => r.id === meals[0].recipeId) : null;
 
   // Today's calendar events
-  const todays = (gcalEvents || []).filter(ev => (ev.start || '').substring(0, 10) === todayKey)
-    .sort((a, b) => (a.start > b.start ? 1 : -1))
-    .slice(0, 6);
+  const todaysAll = fmEventsOn(todayKey);
+  const todays = todaysAll.slice(0, 4);
   const evHtml = todays.length
     ? todays.map(ev => {
         const time = ev.allDay ? 'All day' : new Date(ev.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
         const dot = (gcalSelectedIds.length > 1) ? '<span class="cal-dot" style="background:' + esc(ev.calColor || 'var(--blue)') + ';"></span>' : '';
         return `<div>${dot}<strong>${esc(time)}</strong> ${esc(ev.title)}</div>`;
-      }).join('')
-    : '<div style="color:var(--text-secondary);">Nothing scheduled 🎈</div>';
+      }).join('') + (todaysAll.length > 4 ? `<div class="fm-more">+${todaysAll.length - 4} more</div>` : '')
+    : gcalConnected() ? '<div style="color:var(--text-secondary);">Nothing scheduled 🎈</div>'
+    : `<div class="fm-hint">Connect Google Calendar in ${IS_KITCHEN ? 'Full app → ' : ''}Settings to see your day here.</div>`;
 
   // Weather — hero (today) + forecast strip with animated icons
   let heroHtml = '<div class="fm-wh-cond">No forecast yet</div>';
@@ -4966,18 +4973,18 @@ function renderFridgeMode() {
   const gVal = gIn ? gIn.value : '';
   const gFocused = gIn && document.activeElement === gIn;
 
-  // Tonight's dinner — reflect cooking, DoorDash, or eating out
+  // Tonight's dinner — reflect cooking, DoorDash, or eating out. Words on the left, buttons on the right.
   const todayDD = (data.doordash || { orders: [] }).orders.find(o => o.date === todayKey);
-  let dinnerLabel = "Tonight's dinner", dinnerInner;
+  let dinnerLabel = "Tonight's dinner", dinnerMain, dinnerActions = '';
   if (todayDD && todayDD.mode === 'eatingout') {
     dinnerLabel = "Tonight — Eating out";
-    dinnerInner = `<div class="fm-dish">🍽️ ${todayDD.restaurant ? esc(todayDD.restaurant) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
+    dinnerMain = `<div class="fm-dish">🍽️ ${todayDD.restaurant ? esc(todayDD.restaurant) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
   } else if (todayDD) {
     dinnerLabel = "Tonight — DoorDash";
     const cost = todayDD.cost ? ' · $' + Number(todayDD.cost).toFixed(2) : '';
-    dinnerInner = `<div class="fm-dish">🛵 ${todayDD.restaurant ? esc(todayDD.restaurant) : 'DoorDash night'}</div>
-       ${(todayDD.items || todayDD.cost) ? '<div class="fm-dish-sub">' + esc(todayDD.items || '') + cost + '</div>' : ''}
-       <button class="fm-cook-btn" style="background:#ff3008;" onclick="openDoorDash('${todayDD.restaurant ? esc(todayDD.restaurant).replace(/'/g,"\\'") : ''}')">🛵 Open DoorDash</button>`;
+    dinnerMain = `<div class="fm-dish">🛵 ${todayDD.restaurant ? esc(todayDD.restaurant) : 'DoorDash night'}</div>
+       ${(todayDD.items || todayDD.cost) ? '<div class="fm-dish-sub">' + esc(todayDD.items || '') + cost + '</div>' : ''}`;
+    dinnerActions = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${todayKey}')">🛵 Open DoorDash</button>`;
   } else {
     const cookMin = estimateCookMinutes(tonight);
     let metaLine = '';
@@ -4990,48 +4997,54 @@ function renderFridgeMode() {
     const subBits = [];
     if (tonight && tonight.cuisine) subBits.push(esc(tonight.cuisine));
     if (cookMin) subBits.push('⏱ ' + cookMin + ' min');
-    dinnerInner = tonight
+    dinnerMain = tonight
       ? `<div class="fm-dish">${esc(tonight.name)}</div>
          ${subBits.length ? '<div class="fm-dish-sub">' + subBits.join(' · ') + '</div>' : ''}
-         ${metaLine ? '<div class="fm-dish-meta">' + metaLine + '</div>' : ''}
-         <button class="fm-cook-btn" onclick="openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>`
+         ${metaLine ? '<div class="fm-dish-meta">' + metaLine + '</div>' : ''}`
       : `<div class="fm-dish">Not planned yet</div><div class="fm-dish-sub">Open the app to pick something</div>`;
+    if (tonight) dinnerActions = `<button class="fm-cook-btn" onclick="openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>
+           <button class="fm-recipe-btn" onclick="openFridgeDay('${todayKey}')">📖 Recipe</button>`;
   }
 
-  // This week — the next few dinners, so the plan is glanceable from the counter
+  // Dinners this week: the next four nights, each tappable for its recipe (or the order)
   let weekHtml = '';
   for (let i = 1; i <= 4; i++) {
-    const d = new Date(); d.setDate(d.getDate() + i);
-    const k = dateKey(d);
-    const dayMeals = data.mealPlan[k] || [];
-    const rec = dayMeals.length ? data.recipes.find(r => r.id === dayMeals[0].recipeId) : null;
-    const dd = (data.doordash || { orders: [] }).orders.find(o => o.date === k);
-    const dish = dd
-      ? (dd.mode === 'eatingout' ? '🍽️ ' : '🛵 ') + (dd.restaurant || (dd.mode === 'eatingout' ? 'Eating out' : 'DoorDash'))
-      : (rec ? rec.name : '—');
-    weekHtml += `<div class="fm-week-row"><span class="fm-week-day">${SHORT_DAYS[d.getDay()]}</span><span class="fm-week-dish">${esc(dish)}</span></div>`;
+    const d = fmDayOffset(i), k = dateKey(d), dn = fmDinnerOn(k);
+    const day = `<div class="fm-wd-day">${SHORT_DAYS[d.getDay()]}</div>`;
+    if (!dn) { weekHtml += `<div class="fm-wd fm-wd-empty">${day}<div class="fm-wd-dish">—</div></div>`; continue; }
+    const dish = dn.kind === 'cook' ? dn.recipe.name : (dn.order.restaurant || (dn.kind === 'eatingout' ? 'Eating out' : 'DoorDash'));
+    const tag = dn.kind === 'eatingout' ? '<div class="fm-wd-tag">🍽️ Eating out</div>' : dn.kind === 'doordash' ? '<div class="fm-wd-tag">🛵 DoorDash</div>' : '';
+    weekHtml += `<button class="fm-wd" onclick="openFridgeDay('${k}')">${day}<div class="fm-wd-dish">${esc(dish)}</div>${tag}</button>`;
   }
 
-  // Right column rotates through a pool of cards (two visible at a time) so the
-  // layout keeps gently changing — nothing sits on the same pixels for hours.
-  const anim = _fmAnimateNext ? ' fm-card-in' : '';
-  _fmAnimateNext = false;
-  const pool = [
-    `<div class="fm-card${anim}"><h4>Today</h4><div class="fm-list">${evHtml}</div></div>`,
-    `<div class="fm-card${anim}"><h4>Add to grocery</h4>
+  document.getElementById('fmGrid').innerHTML = `
+    <div class="fm-card fm-dinner"><h4>${dinnerLabel}</h4><div class="fm-dinner-body"><div class="fm-dinner-main">${dinnerMain}</div>${dinnerActions ? '<div class="fm-dinner-actions">' + dinnerActions + '</div>' : ''}</div></div>
+    <div class="fm-card fm-today"><h4>Today</h4><div class="fm-list">${evHtml}</div><div class="fm-today-fact" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
+    <div class="fm-card fm-weekdin"><h4>Dinners this week</h4><div class="fm-wd-row">${weekHtml}</div></div>
+    <div class="fm-card fm-grocery"><h4>Add to grocery</h4>
       <div class="fm-add-row">
         <input id="fmGroceryInput" placeholder="We're out of…" enterkeyhint="done" onkeydown="if(event.key==='Enter'){fridgeAddItem();}">
         <button class="fm-add-go" onclick="fridgeAddItem()">Add</button>
       </div>
       <div class="fm-grocery-recent" id="fmGroceryRecent"></div>
-    </div>`,
-    `<div class="fm-card${anim}"><h4>This week</h4><div style="margin-top:2px;">${weekHtml}</div></div>`,
-  ];
-  const a = _fmRotIdx % pool.length, b = (_fmRotIdx + 1) % pool.length;
-  document.getElementById('fmGrid').innerHTML = `
-    <div class="fm-card fm-dinner"><h4>${dinnerLabel}</h4>${dinnerInner}</div>
-    ${pool[a]}
-    ${pool[b]}`;
+    </div>`;
+
+  // The week ahead: the next seven days of calendar events (only once Calendar is connected)
+  const wa = document.getElementById('fmWeekAhead');
+  if (wa) {
+    if (!gcalConnected()) { wa.style.display = 'none'; wa.innerHTML = ''; }
+    else {
+      let tiles = '';
+      for (let i = 1; i <= 7; i++) {
+        const d = fmDayOffset(i), evs = fmEventsOn(dateKey(d));
+        const label = i === 1 ? 'Tomorrow' : SHORT_DAYS[d.getDay()] + ' ' + d.getDate();
+        const shown = evs.slice(0, 3).map(ev => `<div class="fm-wa-ev">${ev.allDay ? '' : '<strong>' + fmShortTime(new Date(ev.start)) + '</strong> '}${esc(ev.title)}</div>`).join('');
+        tiles += `<div class="fm-wa-day${i === 1 ? ' fm-wa-tomorrow' : ''}"><div class="fm-wa-label">${label}</div>${shown || '<div class="fm-wa-none">—</div>'}${evs.length > 3 ? `<div class="fm-more">+${evs.length - 3} more</div>` : ''}</div>`;
+      }
+      wa.style.display = '';
+      wa.innerHTML = `<h4>📅 The week ahead</h4><div class="fm-wa-row">${tiles}</div>`;
+    }
+  }
 
   // restore the in-progress item and the just-added confirmation
   if (gVal || gFocused) { const n = document.getElementById('fmGroceryInput'); if (n) { n.value = gVal; if (gFocused) n.focus(); } }
@@ -5040,6 +5053,42 @@ function renderFridgeMode() {
   renderFridgeSonosRow();
   const appChip = document.getElementById('fmAppChip'); if (appChip) appChip.style.display = anovaConfigured() ? '' : 'none';
 }
+
+// --- Kitchen recipe sheet: tap a dinner to see its recipe (or the order) and start cooking ---
+function fmOpenDoorDash(k) { const o = (data.doordash || { orders: [] }).orders.find(x => x.date === k); openDoorDash(o ? o.restaurant || '' : ''); }
+function openFridgeDay(k) {
+  const dn = fmDinnerOn(k); if (!dn) return;
+  const when = k === dateKey(new Date()) ? "Tonight's dinner" : k === dateKey(fmDayOffset(1)) ? "Tomorrow's dinner"
+    : new Date(k + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' }) + "'s dinner";
+  let head, cols = '';
+  if (dn.kind === 'cook') {
+    const r = dn.recipe, mins = estimateCookMinutes(r), url = safeUrl(r.url);
+    const meta = [r.cuisine ? esc(r.cuisine) : '', mins ? '⏱ ' + mins + ' min' : '', r.servings ? 'Serves ' + esc(String(r.servings)) : ''].filter(Boolean).join(' · ');
+    const ingr = (r.ingredients || []).filter(i => i && i.name)
+      .map(i => `<li>${i.quantity ? '<strong>' + esc(i.quantity) + '</strong> ' : ''}${esc(i.name)}</li>`).join('');
+    const steps = (r.notes || '').trim() ? parseCookSteps(r) : [];
+    head = `<div class="fmr-name">${esc(r.name)}</div>${meta ? `<div class="fmr-meta">${meta}</div>` : ''}
+      <div class="fmr-actions"><button class="fm-cook-btn" onclick="fmStartCooking('${r.id}')">👨‍🍳 Start cooking</button>
+        ${url ? `<a class="fmr-link" href="${url}" target="_blank" rel="noopener">View original ↗</a>` : ''}</div>`;
+    cols = `<div class="fmr-col"><h4>Ingredients</h4>${ingr ? `<ul class="fmr-ingr">${ingr}</ul>` : '<p class="fmr-none">No ingredients listed.</p>'}</div>
+      <div class="fmr-col"><h4>Steps</h4>${steps.length ? `<ol class="fmr-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`
+        : '<p class="fmr-none">No steps saved yet. Add them in the app, or cook from the ingredients.</p>'}</div>`;
+  } else {
+    const o = dn.order, dd = dn.kind === 'doordash';
+    head = `<div class="fmr-name">${dd ? '🛵' : '🍽️'} ${esc(o.restaurant || (dd ? 'DoorDash' : 'Eating out'))}</div>
+      <div class="fmr-meta">${dd ? 'DoorDash' : 'Eating out'}${o.cost ? ' · $' + Number(o.cost).toFixed(2) : ''}</div>
+      ${dd ? `<div class="fmr-actions"><button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${k}')">🛵 Open DoorDash</button></div>` : ''}`;
+    if (o.items) cols = `<div class="fmr-col"><h4>${dd ? 'The order' : 'Notes'}</h4><p>${esc(o.items)}</p></div>`;
+  }
+  let el = document.getElementById('fmRecipe');
+  if (!el) { el = document.createElement('div'); el.id = 'fmRecipe'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="fmap-top"><button class="fmap-back" onclick="closeFridgeDay()">← Kitchen</button>
+      <div class="fmap-title">${esc(when)}</div><span style="width:90px;"></span></div>
+    <div class="fmr-body"><div class="fmr-head">${head}</div>${cols ? `<div class="fmr-cols">${cols}</div>` : ''}</div>`;
+  el.classList.add('open'); el.scrollTop = 0;
+}
+function closeFridgeDay() { const el = document.getElementById('fmRecipe'); if (el) el.classList.remove('open'); }
+function fmStartCooking(id) { closeFridgeDay(); openCookMode(id); }
 
 // Quick-add to the grocery list from the kitchen display, with calm feedback
 let _fmRecentAdds = [];
@@ -5289,22 +5338,21 @@ function pickFallbackFact() {
   return pool[seed % pool.length];
 }
 
-function showFridgeFact(text) {
-  const el = document.getElementById('fmFact'); if (!el) return;
-  _fridgeFactText = text;
+function fmFactHtml(text) {
   const names = (data.children || []).filter(c => c.name).map(c => esc(c.name)).join(' & ') || 'the kids';
-  el.style.display = 'block';
-  el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-      <h4 style="margin:0;">\ud83d\udca1 For ${names}</h4>
-      <button class="fm-speak" onclick="speakFact(_fridgeFactText)" aria-label="Read aloud">\ud83d\udd0a Read aloud</button>
-    </div>
-    <div class="fm-fact-text" style="margin-top:6px;">${esc(text)}</div>`;
+  return `<div class="fm-fact-head"><h5>\ud83d\udca1 For ${names}</h5>
+      <button class="fm-speak" onclick="speakFact(_fridgeFactText)" aria-label="Read aloud">\ud83d\udd0a Read aloud</button></div>
+    <div class="fm-fact-text">${esc(text)}</div>`;
+}
+function showFridgeFact(text) {
+  _fridgeFactText = text;
+  const el = document.getElementById('fmFactSlot'); if (el) el.innerHTML = fmFactHtml(text);
 }
 
 const FACT_TOPICS = ['space and planets', 'the ocean and sea creatures', 'animals and bugs', 'the human body', 'food and cooking science', 'weather and nature', 'machines and inventions', 'dinosaurs and long-ago creatures', 'plants and trees', 'words, numbers, and silly records'];
 
 async function refreshFridgeFact(force) {
-  const el = document.getElementById('fmFact'); if (!el) return;
+  if (!document.getElementById('fmFactSlot')) return;
   const todayKey = dateKey(new Date());
   let cached = null; try { cached = JSON.parse(LS.getItem('mp_fridge_fact') || 'null'); } catch (e) {}
   if (!force && cached && cached.date === todayKey && cached.text) { showFridgeFact(cached.text); return; }
@@ -5818,7 +5866,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v75'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v76'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

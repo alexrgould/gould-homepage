@@ -135,7 +135,8 @@ Prop an iPad on the counter or hang it on the wall and open the kitchen page. It
 - Know when to start cooking: "Start by 5:15 to eat at 6:00", worked out from your dinner time.
 - Tap Start cooking to open the recipe in Cook Mode right on the display.
 - See a DoorDash or eating-out night instead, with an Open DoorDash button.
-- Glance at today's calendar, the next four dinners and a grocery box, in cards that swap gently every 45 seconds.
+- Glance at today's calendar, the next four dinners, a grocery box and the week ahead, all on one screen.
+- Tap any upcoming dinner to see its recipe and start cooking it early.
 - Add something you just ran out of to the family grocery list from the counter.
 - Give the kids a fun, true fact every day, from 200 built-in facts that don't repeat.
 - Tap Read aloud to hear the fact, or have it read automatically at a set time, like breakfast.
