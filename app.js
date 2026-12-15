@@ -4687,6 +4687,9 @@ function hideFridgeAmbient() {
 
 function wakeFridgeMode(ev) {
   if (ev) ev.stopPropagation();
+  // A touch that wakes the screen must not also press what was under it: once the dark screen
+  // hides, the browser sends that tap's mousedown/click (focus, buttons) to whatever is there.
+  if (ev && ev.pointerType === 'touch') document.getElementById('fmAmbient').addEventListener('touchend', e => e.preventDefault(), { once: true });
   hideFridgeAmbient();
   fmNoteActivity();
   renderFridgeMode();
@@ -4917,14 +4920,19 @@ function fmEventsOn(k) {
     return ev.start && dateKey(new Date(ev.start)) === k;
   }).sort((a, b) => (a.allDay !== b.allDay) ? (a.allDay ? -1 : 1) : (new Date(a.start) - new Date(b.start)));
 }
-function gcalConnected() { return !!(gcalToken || LS.getItem('gcal_token_v2') || LS.getItem('gcal_token')); }
+// Connected = a live token, a durable (refresh-token) connection, or an old-style token that hasn't expired
+function gcalConnected() {
+  if (gcalToken) return true;
+  const v2 = gcalV2Tokens(); if (v2 && v2.refresh_token) return true;
+  try { const t = JSON.parse(LS.getItem('gcal_token') || 'null'); return !!(t && t.expires_at > Date.now()); } catch (e) { return false; }
+}
 function fmShortTime(d) { let h = d.getHours(); const m = d.getMinutes(), ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap; }
 function fmDayOffset(n) { const d = new Date(); d.setDate(d.getDate() + n); return d; }
 // Keep the wall display on one screen: on a busy day, trim step by step (finished events,
 // then extra week-ahead events, then today's list, then the fact) and stop at the first that fits.
 const FM_FIT_LEVELS = [{ todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 2 },
   { hidePast: 1, todayCap: 4, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 3, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 2, waCap: 2, tight: 1 },
-  { hidePast: 1, todayCap: 2, waCap: 2, tight: 2 }, { hidePast: 1, todayCap: 1, waCap: 2, tight: 2 }];
+  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 }, { hidePast: 1, todayCap: 1, waCap: 1, tight: 1 }];
 let _fmFit = FM_FIT_LEVELS[0], _fmFitting = false;
 function fmFitScreen() {
   const fm = document.getElementById('fridgeMode');
@@ -4962,7 +4970,7 @@ function renderFridgeMode() {
         const dot = (gcalSelectedIds.length > 1) ? '<span class="cal-dot" style="background:' + esc(ev.calColor || 'var(--blue)') + ';"></span>' : '';
         return `<div class="fm-ev${isPast(ev) ? ' fm-past' : ''}">${dot}<strong>${esc(time)}</strong> ${esc(ev.title)}</div>`;
       }).join('') + (todaysAll.length > todays.length ? `<div class="fm-more">+${todaysAll.length - todays.length} more</div>` : '')
-    : '<div style="color:var(--text-secondary);">Nothing scheduled 🎈</div>';
+    : `<div style="color:var(--text-secondary);">${fmEventsOn(todayKey).length ? 'All done for today ✓' : 'Nothing scheduled 🎈'}</div>`;
 
   // Weather — hero (today) + forecast strip with animated icons
   let heroHtml = '<div class="fm-wh-cond">No forecast yet</div>';
@@ -5044,7 +5052,7 @@ function renderFridgeMode() {
   document.getElementById('fridgeMode').classList.toggle('fm-nocal', !calOn);
   document.getElementById('fmGrid').innerHTML = `
     <div class="fm-card fm-dinner"><div class="fm-dinner-body"><div class="fm-dinner-main"><h4>${dinnerLabel}</h4>${dinnerMain}</div>${dinnerActions ? '<div class="fm-dinner-actions">' + dinnerActions + '</div>' : ''}</div></div>
-    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.tight > 1 ? ' fm-fact-tight2' : ''}" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
+    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
     <div class="fm-card fm-weekdin"><h4>Dinners this week</h4><div class="fm-wd-row">${weekHtml}</div></div>
     <div class="fm-card fm-grocery"><h4>Add to grocery</h4>
       <div class="fm-add-row">
@@ -5078,12 +5086,17 @@ function renderFridgeMode() {
   renderFridgeSonosRow();
   const appChip = document.getElementById('fmAppChip'); if (appChip) appChip.style.display = anovaConfigured() ? '' : 'none';
   if (!_fmFitting) fmFitScreen();
+  // An open recipe sheet follows the new data too (plan changed on a phone, recipe deleted, midnight)
+  const sheet = document.getElementById('fmRecipe');
+  if (!_fmFitting && sheet && sheet.classList.contains('open') && _fmDayKey) openFridgeDay(_fmDayKey, true);
 }
 
 // --- Kitchen recipe sheet: tap a dinner to see its recipe (or the order) and start cooking ---
 function fmOpenDoorDash(k) { const o = (data.doordash || { orders: [] }).orders.find(x => x.date === k); openDoorDash(o ? o.restaurant || '' : ''); }
-function openFridgeDay(k) {
-  const dn = fmDinnerOn(k); if (!dn) return;
+let _fmDayKey = '';
+function openFridgeDay(k, refresh) {
+  const dn = fmDinnerOn(k); if (!dn) { if (refresh) closeFridgeDay(); return; }
+  _fmDayKey = k;
   const when = k === dateKey(new Date()) ? "Tonight's dinner" : k === dateKey(fmDayOffset(1)) ? "Tomorrow's dinner"
     : new Date(k + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' }) + "'s dinner";
   let head, cols = '', action = '<span class="fmr-spacer"></span>';
@@ -5111,7 +5124,7 @@ function openFridgeDay(k) {
   el.innerHTML = `<div class="fmap-top"><button class="fmap-back" onclick="closeFridgeDay()">← Kitchen</button>
       <div class="fmap-title">${esc(when)}</div>${action}</div>
     <div class="fmr-body"><div class="fmr-head">${head}</div>${cols ? `<div class="fmr-cols">${cols}</div>` : ''}</div>`;
-  el.classList.add('open'); el.scrollTop = 0;
+  el.classList.add('open'); if (!refresh) el.scrollTop = 0;
 }
 function closeFridgeDay() { const el = document.getElementById('fmRecipe'); if (el) el.classList.remove('open'); }
 function fmStartCooking(id) { closeFridgeDay(); openCookMode(id); }

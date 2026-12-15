@@ -391,7 +391,6 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 #fridgeMode .fm-today-fact h5 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--purple); margin: 0; }
 #fridgeMode .fm-fact-text { font-size: 18px; line-height: 1.4; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 #fridgeMode .fm-fact-tight .fm-fact-text { -webkit-line-clamp: 3; }
-#fridgeMode .fm-fact-tight2 .fm-fact-text { -webkit-line-clamp: 2; }
 /* No calendar: the Today card becomes a big kids' fact card */
 #fridgeMode.fm-nocal .fm-today-fact { margin-top: 0; padding-top: 0; border-top: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; }
 #fridgeMode.fm-nocal .fm-today-fact h5 { font-size: 14px; }
@@ -605,3 +604,11 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 
 /* Optional integrations: hidden until a family connects them (applyIntegrations) */
 .no-ai .needs-ai, .no-ai-worker .needs-ai-worker, .no-sonos .needs-sonos, .no-oven .needs-oven { display: none !important; }
+
+/* Kitchen display: cap lines that could grow without limit, and give small buttons a 44px tap area */
+#fridgeMode .fm-dish, #fridgeMode .fm-dish-sub, #fridgeMode .fm-today .fm-ev, #fridgeMode .fm-wa-ev { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+#fridgeMode .fm-dish { -webkit-line-clamp: 3; }
+#fridgeMode .fm-dish-sub, #fridgeMode .fm-today .fm-ev, #fridgeMode .fm-wa-ev { -webkit-line-clamp: 2; }
+#fridgeMode .fm-app-chip, #fridgeMode .fm-speak { position: relative; }
+#fridgeMode .fm-app-chip::after, #fridgeMode .fm-speak::after { content: ''; position: absolute; inset: -7px -3px; }
+@media (max-width: 560px) { #fmRecipe .fmap-top { flex-wrap: wrap; } #fmRecipe .fmap-title { order: 3; flex-basis: 100%; text-align: left; } }
