@@ -414,10 +414,18 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 #fridgeMode .fm-wd-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 #fridgeMode .fm-wd { text-align: left; background: rgba(255,255,255,0.6); border: 1px solid var(--border); border-radius: 14px; padding: 10px 14px; font: inherit; color: inherit; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 /* Planned nights get a warm tint mixed from the theme accent (older Safari without color-mix keeps --accent-light); empty nights stay plain */
-#fridgeMode button.fm-wd { cursor: pointer; background: var(--accent-light); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); border-color: rgba(196,93,44,0.28); border-color: color-mix(in srgb, var(--accent) 16%, var(--bg)); -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background-color .12s ease; }
-#fridgeMode button.fm-wd:active { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); transform: scale(.97); }
-#fridgeMode button.fm-wd .fm-wd-day { color: var(--text); color: color-mix(in srgb, var(--text-secondary) 75%, var(--text)); } /* keeps small labels readable on the tint */
+#fridgeMode button.fm-wd { cursor: pointer; background: var(--accent-light); border-color: rgba(196,93,44,0.28); -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background-color .12s ease; }
+#fridgeMode button.fm-wd:active { background: #f8e4d8; transform: scale(.97); }
+#fridgeMode button.fm-wd .fm-wd-day { color: var(--text); } /* keeps small labels readable on the tint */
 #fridgeMode button.fm-wd .fm-wd-tag { color: var(--accent-hover); }
+/* A declaration with var() can't fall back to an earlier one (it fails when computed), so the mixed tints sit
+   behind @supports and Safari before 16.2 keeps the plain ones above */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  #fridgeMode button.fm-wd { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); border-color: color-mix(in srgb, var(--accent) 16%, var(--bg)); }
+  #fridgeMode button.fm-wd:active { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }
+  #fridgeMode button.fm-wd .fm-wd-day { color: color-mix(in srgb, var(--text-secondary) 75%, var(--text)); }
+  #fridgeMode button.fm-wd .fm-wd-tag { color: color-mix(in srgb, var(--accent-hover) 85%, var(--text)); }
+}
 #fridgeMode .fm-wd-day { font-size: 13px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--text-secondary); }
 #fridgeMode .fm-wd-dish { font-family: var(--serif); font-size: 19px; font-weight: 600; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 #fridgeMode .fm-wd-tag { font-size: 13px; color: var(--accent); font-weight: 600; }

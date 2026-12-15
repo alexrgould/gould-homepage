@@ -92,8 +92,10 @@ const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','c
 const SYNC_MAPS = ['mealPlan', 'checkedItems'];
 // JSON with sorted keys, so the server's copy compares equal to the same data here
 const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, n) => (o[n] = x[n], o), {}) : x);
+// Firestore refuses map keys that are empty or look like __x__ (a nameless grocery item, say) in any write: those stay on this device
+const _okKey = k => !!k && !/^__.*__$/.test(k);
 // A section as the units it is saved in: { key: canon } for a map, { '': canon } otherwise
-function _units(f, v) { if (!SYNC_MAPS.includes(f)) return { '': canon(v) }; const u = {}; Object.keys(v || {}).forEach(k => { if (v[k] !== undefined) u[k] = canon(v[k]); }); return u; }
+function _units(f, v) { if (!SYNC_MAPS.includes(f)) return { '': canon(v) }; const u = {}; Object.keys(v || {}).forEach(k => { if (v[k] !== undefined && _okKey(k)) u[k] = canon(v[k]); }); return u; }
 // Per section, the units the family doc has as far as this device knows (from snapshots and
 // confirmed saves). A unit that differs here is a change of this device's still to be saved.
 // At startup it holds the copy this device loaded, so only changes made here are written.
@@ -107,9 +109,40 @@ let _unsaved = false;
 function _sending(f) { const s = {}; _inFlight.forEach(x => { if (x[f]) Object.assign(s, x[f].units); }); return s; }
 // First snapshot applied; automatic changes (expired consequences, the daily fact) wait for it
 let _snapshotSeen = false, _saveFailToasted = false, _listenRetry = 0;
+// Units this device changed that the family doc may not have yet, kept in localStorage (with a hash of what
+// the doc had there as far as this device knew): a page that is closing can't finish a save, and a refused
+// save would otherwise be forgotten when the app reopens. See applyReplay() for what the next start does.
+const _hash = s => { s = s === undefined ? '' : s; let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + s.length; };
+let _replay = null; // loaded at startup, used on the first copy from the server
+function rememberUnsynced() {
+  if (!firebaseReady || !familyCode) return;
+  const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
+  if (_unsaved || _inFlight.length) SYNC_FIELDS.forEach(f => {
+    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f);
+    Object.keys({ ...loc, ...last, ...s }).forEach(u => { if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = _hash(last[u]); });
+  });
+  try { if (Object.keys(un).length) LS.setItem('mp_unsynced', JSON.stringify({ code: familyCode, un })); else LS.removeItem('mp_unsynced'); } catch (e) {}
+}
+function restoreUnsynced() {
+  try { const s = JSON.parse(LS.getItem('mp_unsynced') || 'null'); if (s && s.un && s.code === familyCode) _replay = s.un; } catch (e) {}
+}
+// The first copy from the server after a start: send what this device couldn't get saved last time, but only
+// where the family doc still has what this device knew. If someone changed it since, theirs is newer and stays.
+function applyReplay(remote) {
+  const r = _replay, blank = emptyData(); let any = false;
+  _replay = null; try { LS.removeItem('mp_unsynced'); } catch (e) {}
+  Object.keys(r).forEach(f => {
+    if (!SYNC_FIELDS.includes(f)) return;
+    const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f));
+    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) === r[f][u]) { (_lastSynced[f] = _lastSynced[f] || {})[u] = '\u0000unsent'; any = true; } });
+  });
+  if (any) { _unsaved = true; clearTimeout(saveTimer); saveTimer = setTimeout(saveToFirebase, 600); }
+}
 
 function _syncFieldValue(f) {
-  if (f === 'mealPlan' || f === 'checkedItems' || f === 'settings') return data[f] || {};
+  // A map with keys Firestore can't take is saved without them
+  if (SYNC_MAPS.includes(f)) { const v = data[f] || {}; return Object.keys(v).every(_okKey) ? v : Object.fromEntries(Object.entries(v).filter(([k]) => _okKey(k))); }
+  if (f === 'settings') return data[f] || {};
   if (f === 'cuisines') return data.cuisines || [...DEFAULT_CUISINES];
   if (f === 'doordash') return data.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
   return data[f] || [];
@@ -121,15 +154,22 @@ function persist() {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(saveToFirebase, 600);
 }
-// Leaving the app: send a waiting save now, so closing it right after an edit doesn't lose the edit
-function flushSave() { if (saveTimer && _unsaved) { clearTimeout(saveTimer); saveTimer = null; saveToFirebase(); } }
+// Leaving the app: send a waiting save now. A closing page (reload, closed tab) can't finish it,
+// so also note what isn't confirmed yet: the next start sends it (rememberUnsynced).
+function flushSave() {
+  if (!_unsaved && !_inFlight.length) return;
+  persistLocal(); rememberUnsynced();
+  if (saveTimer && _unsaved) { clearTimeout(saveTimer); saveTimer = null; saveToFirebase(); }
+}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
 window.addEventListener('pagehide', flushSave);
 
 async function saveToFirebase() {
   if (!firebaseReady || !familyCode || !db) return;
   await authReady();
-  const docRef = db.collection(FAMILIES).doc(familyCode), FV = firebase.firestore.FieldValue;
+  // The family this save is for: if the device leaves it meanwhile, the result no longer applies here
+  const code = familyCode; if (!code) return;
+  const docRef = db.collection(FAMILIES).doc(code), FV = firebase.firestore.FieldValue;
   _unsaved = false;
   // Collect only what changed here and isn't already on its way: a whole section, or a map's changed
   // keys. update() replaces only what it names, so other devices' edits elsewhere survive.
@@ -137,14 +177,15 @@ async function saveToFirebase() {
   SYNC_FIELDS.forEach(f => {
     const val = _syncFieldValue(f), loc = _units(f, val), last = _lastSynced[f] || {}, sending = _sending(f);
     const keys = [...new Set([...Object.keys(loc), ...Object.keys(last)])].filter(u => loc[u] !== (u in sending ? sending[u] : last[u]));
-    if (!keys.length) return;
-    // Whole section unless it's a map we've seen, with keys Firestore takes as field names
-    const whole = !SYNC_MAPS.includes(f) || !_lastSynced[f] || keys.some(k => !k || /^__.*__$/.test(k));
+    // A section never synced (a new family, replaceFamilyData) is written even if it's an empty map
+    if (!keys.length && _lastSynced[f]) return;
+    // Whole section unless it's a map we've seen
+    const whole = !SYNC_MAPS.includes(f) || !_lastSynced[f];
     save[f] = { whole, units: whole ? loc : {} };
     if (whole) args.push(f, val);
     else keys.forEach(k => { save[f].units[k] = loc[k]; args.push(new firebase.firestore.FieldPath(f, k), loc[k] === undefined ? FV.delete() : val[k]); });
   });
-  if (!args.length) return true;
+  if (!args.length) { if (!_inFlight.length && !_replay) try { LS.removeItem('mp_unsynced'); } catch (e) {} return true; }
   _inFlight.push(save);
   try {
     try { await docRef.update(...args, 'updatedAt', FV.serverTimestamp()); }
@@ -155,24 +196,38 @@ async function saveToFirebase() {
       SYNC_FIELDS.forEach(f => { full[f] = _syncFieldValue(f); save[f] = { whole: true, units: _units(f, full[f]) }; });
       await docRef.set(full);
     }
+    if (familyCode !== code) return true;
     // Saved: the family doc now has these units
     Object.keys(save).forEach(f => { const last = save[f].whole ? {} : { ..._lastSynced[f] }; Object.entries(save[f].units).forEach(([u, c]) => { if (c === undefined) delete last[u]; else last[u] = c; }); _lastSynced[f] = last; });
+    _saveFailToasted = false; // a later failure is news again
     return true;
   } catch (e) {
-    // Not saved: the edits stay on this device (snapshots keep them) and go out with the next save
-    console.log('Save failed:', e); _unsaved = true;
+    console.log('Save failed:', e);
+    if (familyCode !== code) return false;
+    // Not saved: the edits stay on this device (snapshots keep them, and so does a restart) and go out with the next save
+    _unsaved = true; rememberUnsynced();
     if (!_saveFailToasted) { _saveFailToasted = true; toast("Couldn't save to the family database. Changes are kept on this device."); }
     return false;
-  } finally { _inFlight = _inFlight.filter(x => x !== save); }
+  } finally {
+    _inFlight = _inFlight.filter(x => x !== save);
+    if (!_unsaved && !_inFlight.length && !_replay) try { LS.removeItem('mp_unsynced'); } catch (e) {}
+  }
 }
 // Replace the family's data on every device with b (a backup, or a copy from another site). Every
 // section is written whole, so nothing from the old copy survives even if this device was behind.
 // Resolves true once saved. docs/self-hosting.md (moving a family) uses this from the console.
 async function replaceFamilyData(b) {
+  // Saves already on their way (a new family's first save, say) go first
+  await authReady(); while (_inFlight.length) await new Promise(r => setTimeout(r, 100));
+  const before = JSON.stringify(data), beforeLast = _lastSynced, wasUnsaved = _unsaved;
   SYNC_FIELDS.forEach(f => { if (b[f] !== undefined) data[f] = b[f]; });
   persistLocal();
   _lastSynced = {}; _unsaved = true;
-  return !!(await saveToFirebase());
+  if (await saveToFirebase()) return true;
+  // Not saved: back to this device's copy as it was, so a later save can't make the replacement behind everyone's back
+  data = JSON.parse(before); _lastSynced = beforeLast; _unsaved = wasUnsaved; persistLocal(); rememberUnsynced();
+  applyBranding(); applyIntegrations(); refreshCurrentView();
+  return false;
 }
 
 // --- Anonymous auth ---
@@ -274,6 +329,7 @@ function startListeningNow() {
   unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
     _listenRetry = 0;
     if (!doc.exists) return;
+    if (_replay && !(doc.metadata && doc.metadata.fromCache)) applyReplay(doc.data());
     const first = !_snapshotSeen;
     _snapshotSeen = true;
     // Never skip a snapshot: take the family's copy, keeping only what this device changed and
@@ -342,7 +398,8 @@ async function createFamily() {
   persistLocal();
   applyBranding(); applyIntegrations();
   if (firebaseReady) {
-    await saveToFirebase();
+    // Not saved: no family doc exists, so nobody could join with the code. Start over instead.
+    if (!(await saveToFirebase())) { familyCode = null; _unsaved = false; LS.removeItem('mp_family'); LS.removeItem('mp_unsynced'); toast("Couldn't create the family. Check your connection and try again."); return; }
     startListening();
   }
   showApp();
@@ -379,8 +436,10 @@ function leaveFamily() {
   familyCode = null;
   data = emptyData();
   _snapshotSeen = false; _lastSynced = {};
+  clearTimeout(saveTimer); saveTimer = null; _inFlight = []; _unsaved = false; _replay = null;
   LS.removeItem('mp_data');
   LS.removeItem('mp_family');
+  LS.removeItem('mp_unsynced');
   showSetup();
 }
 
@@ -3662,7 +3721,7 @@ function saveDoorDash(dk) {
   const restEl = document.getElementById('dd-rest-'+dk);
   const costEl = document.getElementById('dd-cost-'+dk);
   const whatEl = document.getElementById('dd-what-'+dk);
-  if(restEl) order.restaurant = restEl.value;
+  if(restEl) order.restaurant = restEl.value.trim();
   if(costEl) order.cost = costEl.value ? parseFloat(costEl.value) : null;
   if(whatEl) order.items = whatEl.value;
   delete order._editing;
@@ -3675,7 +3734,7 @@ function saveEatingOut(dk) {
   if(!order) { order={date:dk,restaurant:'',cost:null,items:'',mode:'eatingout'}; dd.orders.push(order); }
   const restEl = document.getElementById('eo-rest-'+dk);
   const whatEl = document.getElementById('eo-what-'+dk);
-  if(restEl) order.restaurant = restEl.value;
+  if(restEl) order.restaurant = restEl.value.trim();
   if(whatEl) order.items = whatEl.value;
   order.mode = 'eatingout';
   delete order._editing;
@@ -3942,7 +4001,7 @@ function combineQuantities(qs) {
 }
 
 function getGroceryItems() {
-  const items = {};
+  const items = Object.create(null); // an ingredient called 'constructor' is just an ingredient
   const ddDates = new Set((data.doordash||{orders:[]}).orders.map(o=>o.date));
   // Iterate from groceryStart to groceryEnd
   const cursor = new Date(groceryStart);
@@ -3953,6 +4012,7 @@ function getGroceryItems() {
         const r = data.recipes.find(x => x.id === m.recipeId);
         if (!r) return;
         r.ingredients.forEach(ing => {
+          if (!ing.name) return;
           const key = ing.name.toLowerCase();
           if (!items[key]) items[key] = { name: ing.name, quantities: [], category: ing.category };
           if (ing.quantity) items[key].quantities.push(ing.quantity);
@@ -4401,9 +4461,12 @@ function unlockAudio() {
     } catch (e) {}
   }
 }
-// touchend, not touchstart: iOS only counts a finished tap as a gesture, and a muted play() on
-// touchstart can succeed without unlocking anything, which left the bell silent later
-document.addEventListener('touchend', unlockAudio, { passive: true });
+// On a tap's touchend, not touchstart: iOS only counts a finished tap as a gesture, and a muted play() on
+// touchstart can succeed without unlocking anything, which left the bell silent later. Not on the end
+// of a scroll either, which may not count. (The touchstart listener also lets iOS show :active presses.)
+let _tapXY = null;
+document.addEventListener('touchstart', e => { const t = e.touches[0]; _tapXY = t ? [t.clientX, t.clientY] : null; }, { passive: true });
+document.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (_tapXY && t && Math.hypot(t.clientX - _tapXY[0], t.clientY - _tapXY[1]) <= 10) unlockAudio(); }, { passive: true });
 document.addEventListener('click', unlockAudio);
 document.addEventListener('visibilitychange', () => {
   // Coming back to the app: revive a context iOS suspended while we were away
@@ -4702,7 +4765,7 @@ function checkFridgeSaver() {
   if (typeof _cook !== 'undefined' && _cook) return;                     // mid-recipe: keep the steps up
   if (document.getElementById('fmAppPanel').classList.contains('open')) return; // watching live appliance temps
   const sheet = document.getElementById('fmRecipe');
-  if (sheet && sheet.classList.contains('open')) return;                  // reading a recipe: keep it up
+  if (sheet && sheet.classList.contains('open') && Date.now() - _fmLastActivity < Math.max(delay, 20 * 60000)) return; // reading a recipe: keep it up a while longer
   const gIn = document.getElementById('fmGroceryInput');
   if (gIn && (gIn.value || document.activeElement === gIn)) return;      // half-typed grocery item
   if (Date.now() - _fmLastActivity >= delay) showFridgeAmbient();
@@ -4968,11 +5031,14 @@ function gcalConnected() {
 function fmShortTime(d) { let h = d.getHours(); const m = d.getMinutes(), ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap; }
 function fmDayOffset(n) { const d = new Date(); d.setDate(d.getDate() + n); return d; }
 // Keep the wall display on one screen: on a busy day, trim step by step (finished events,
-// then extra week-ahead events, then today's list and the fact, then the fact itself) and stop at the
-// first that fits. Hiding the fact beats cutting Today to one event; it's still read aloud.
+// then extra week-ahead events, then today's list and the fact) and stop at the first that fits.
+// Then, if Today has two or more events, the fact steps aside and Today gets its events back.
+// If nothing fits (an upright iPad), the fact stays and the page scrolls.
 const FM_FIT_LEVELS = [{ todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 2 },
   { hidePast: 1, todayCap: 4, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 3, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 2, waCap: 2, tight: 1 },
-  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 }, { hidePast: 1, todayCap: 2, waCap: 1, noFact: 1 }, { hidePast: 1, todayCap: 1, waCap: 1, noFact: 1 }];
+  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 },
+  { hidePast: 1, todayCap: 4, waCap: 2, tight: 1, noFact: 1 }, { hidePast: 1, todayCap: 3, waCap: 1, tight: 1, noFact: 1 }, { hidePast: 1, todayCap: 2, waCap: 1, tight: 1, noFact: 1 },
+  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 }];
 let _fmFit = FM_FIT_LEVELS[0], _fmFitting = false;
 function fmFitScreen() {
   const fm = document.getElementById('fridgeMode');
@@ -5085,8 +5151,9 @@ function renderFridgeMode() {
     if (!dn) { weekHtml += `<div class="fm-wd fm-wd-empty">${day}<div class="fm-wd-dish">—</div></div>`; continue; }
     // A night out with no restaurant picked shows its kind once, as the dish, not again as a tag
     const kind = dn.kind === 'eatingout' ? '🍽️ Eating out' : dn.kind === 'doordash' ? '🛵 DoorDash' : '';
-    const dish = dn.kind === 'cook' ? dn.recipe.name : (dn.order.restaurant || kind);
-    const tag = kind && dn.order.restaurant ? `<div class="fm-wd-tag">${kind}</div>` : '';
+    const rest = dn.kind === 'cook' ? '' : (dn.order.restaurant || '').trim();
+    const dish = dn.kind === 'cook' ? dn.recipe.name : (rest || kind);
+    const tag = kind && rest ? `<div class="fm-wd-tag">${kind}</div>` : '';
     weekHtml += `<button class="fm-wd" onclick="openFridgeDay('${k}')">${day}<div class="fm-wd-dish">${esc(dish)}</div>${tag}</button>`;
   }
 
@@ -5094,7 +5161,7 @@ function renderFridgeMode() {
   document.getElementById('fridgeMode').classList.toggle('fm-nocal', !calOn);
   document.getElementById('fmGrid').innerHTML = `
     <div class="fm-card fm-dinner"><div class="fm-dinner-body"><div class="fm-dinner-main"><h4>${dinnerLabel}</h4>${dinnerMain}</div>${dinnerActions ? '<div class="fm-dinner-actions">' + dinnerActions + '</div>' : ''}</div></div>
-    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.noFact && calOn ? ' fm-fact-off' : ''}" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
+    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.noFact && calOn && todaysAll.length > 1 ? ' fm-fact-off' : ''}" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
     <div class="fm-card fm-weekdin"><h4>Dinners this week</h4><div class="fm-wd-row">${weekHtml}</div></div>
     <div class="fm-card fm-grocery"><h4>Add to grocery</h4>
       <div class="fm-add-row">
@@ -5155,9 +5222,9 @@ function openFridgeDay(k, refresh) {
       <div class="fmr-col"><h4>Steps</h4>${steps.length ? `<ol class="fmr-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`
         : '<p class="fmr-none">No steps saved yet. Add them in the app, or cook from the ingredients.</p>'}</div>`;
   } else {
-    const o = dn.order, dd = dn.kind === 'doordash';
-    head = `<div class="fmr-name">${dd ? '🛵' : '🍽️'} ${esc(o.restaurant || (dd ? 'DoorDash' : 'Eating out'))}</div>
-      ${o.restaurant || o.cost ? `<div class="fmr-meta">${[o.restaurant ? (dd ? 'DoorDash' : 'Eating out') : '', o.cost ? '$' + Number(o.cost).toFixed(2) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
+    const o = dn.order, dd = dn.kind === 'doordash', rest = (o.restaurant || '').trim();
+    head = `<div class="fmr-name">${dd ? '🛵' : '🍽️'} ${esc(rest || (dd ? 'DoorDash' : 'Eating out'))}</div>
+      ${rest || o.cost ? `<div class="fmr-meta">${[rest ? (dd ? 'DoorDash' : 'Eating out') : '', o.cost ? '$' + Number(o.cost).toFixed(2) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
     if (dd) action = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${k}')">🛵 Open DoorDash</button>`;
     if (o.items) cols = `<div class="fmr-col"><h4>${dd ? 'The order' : 'Notes'}</h4><p>${esc(o.items)}</p></div>`;
   }
@@ -5942,7 +6009,7 @@ if(!data.groceryExtras) data.groceryExtras=[];
 if(!data.blogs) data.blogs=[];
 if(!data.factHistory) data.factHistory=[];
 if(!data.settings) data.settings={};
-rememberLoadedCopy();
+rememberLoadedCopy(); restoreUnsynced();
 initFirebase();
 applyBranding(); applyIntegrations();
 
