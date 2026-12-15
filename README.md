@@ -120,7 +120,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 ### Data & Sync
 - **Firebase Firestore real-time sync** — all data syncs across devices instantly via `onSnapshot`
 - **Family code** — share a code so all family members see the same data
-- **Race condition protection** — `savePending` flag prevents incoming Firestore snapshots from overwriting local changes during the 600ms debounce window
+- **Safe edits from several devices** — each device saves only what it changed (dinner days and grocery ticks one by one), and an update arriving mid-save never undoes an edit that hasn't saved yet
 - **Local storage backup** — data persists locally even without internet
 - **Export/Import** — download your data as JSON or import from a backup
 - **Calendar export** — export your meal plan as an `.ics` file
@@ -175,11 +175,12 @@ All app state lives in a single `data` object synced to Firestore:
 
 ### Key Technical Patterns
 
-**Firestore Sync with Race Condition Protection:**
+**Firestore Sync:**
 ```
-User taps checkbox → persist() sets savePending=true → debounce 600ms → save to Firestore → savePending=false
-                                                         ↓
-                          onSnapshot fires with old data → blocked by savePending flag
+Edit → persist() → 600ms → saveToFirebase() sends only what changed here:
+                             a dinner day / grocery tick as mealPlan.<day> / checkedItems.<item>, other sections whole
+onSnapshot → mergeRemote() takes the family's copy but keeps this device's edits not yet confirmed saved
+Leaving the app sends a waiting save at once
 ```
 
 **Claude API via Cloudflare Worker:**
