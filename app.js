@@ -120,14 +120,14 @@ let _replay = null; // loaded at startup, used on the first copy from the server
 function rememberUnsynced() {
   if (!firebaseReady || !familyCode) return;
   const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
-  // Per unit: what the doc had as far as this device knew, then this device's value. A unit still waiting for its
-  // check keeps the doc value from its record, and the check (applyReplay) uses this device's newest value.
+  // Per unit: what the doc had as far as this device knew (for a unit still waiting for its check, the doc value
+  // from its record), then this device's value. A section whose doc state isn't known (a restore or a new family
+  // still being written) isn't recorded: replaying part of it later would mix it into the doc.
   if (_unsaved || _inFlight.length) SYNC_FIELDS.forEach(f => {
-    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f), held = (_replay && _replay[f]) || {};
+    if (!_lastSynced[f]) return;
+    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f], s = _sending(f), held = (_replay && _replay[f]) || {};
     Object.keys({ ...loc, ...last, ...s }).forEach(u => {
-      if (!(u in s || loc[u] !== last[u])) return;
-      const v = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]);
-      (un[f] = un[f] || {})[u] = v; if (u in held) held[u] = v;
+      if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]);
     });
   });
   try { if (Object.keys(un).length) LS.setItem('mp_unsynced', JSON.stringify({ code: familyCode, un })); else LS.removeItem('mp_unsynced'); } catch (e) {}
@@ -143,9 +143,13 @@ function applyReplay(remote) {
   _replay = null;
   Object.keys(r).forEach(f => {
     if (!SYNC_FIELDS.includes(f)) return;
-    const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f));
-    // Sent by the next save: it now differs from what the doc is known to have
-    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u]) { const last = _lastSynced[f] = _lastSynced[f] || {}; if (ru[u] === undefined) delete last[u]; else last[u] = ru[u]; any = true; } });
+    const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f)), lastF = _lastSynced[f] || {};
+    // A held unit's known value is the copy loaded at the start; if it was changed here since, this device's newest
+    // value goes out and only the doc side is checked. Sent by the next save: it now differs from what the doc has.
+    Object.keys(r[f]).forEach(u => {
+      const re = loc[u] !== lastF[u];
+      if (loc[u] !== ru[u] && (re ? _hash(ru[u]) === String(r[f][u]).split(' ')[0] : _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u])) { const last = _lastSynced[f] = _lastSynced[f] || {}; if (ru[u] === undefined) delete last[u]; else last[u] = ru[u]; any = true; }
+    });
   });
   if (any) _unsaved = true;
   rememberUnsynced(); // what is still unsaved stays on record; the rest is cleared
@@ -189,7 +193,8 @@ async function saveToFirebase() {
   const args = [], save = {};
   SYNC_FIELDS.forEach(f => {
     const val = _syncFieldValue(f), loc = _units(f, val), last = _lastSynced[f] || {}, sending = _sending(f);
-    const keys = [...new Set([...Object.keys(loc), ...Object.keys(last)])].filter(u => loc[u] !== (u in sending ? sending[u] : last[u]));
+    // (a unit only on its way, e.g. a day added and cleared again within a save's round trip, counts too)
+    const keys = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending)])].filter(u => loc[u] !== (u in sending ? sending[u] : last[u]));
     // A section never synced (a new family, replaceFamilyData) is written even if it's an empty map
     if (!keys.length && _lastSynced[f]) return;
     // Whole section unless it's a map we've seen
@@ -198,7 +203,7 @@ async function saveToFirebase() {
     if (whole) args.push(f, val);
     else keys.forEach(k => { save[f].units[k] = loc[k]; args.push(new firebase.firestore.FieldPath(f, k), loc[k] === undefined ? FV.delete() : val[k]); });
   });
-  if (!args.length) { if (!_inFlight.length && !_replay) try { LS.removeItem('mp_unsynced'); } catch (e) {} return true; }
+  if (!args.length) { if (_replay) rememberUnsynced(); else if (!_inFlight.length) try { LS.removeItem('mp_unsynced'); } catch (e) {} return true; }
   _inFlight.push(save);
   // While edits are on record, keep the record current, so a page closed mid-save is replayed at the next start
   if (_replay || LS.getItem('mp_unsynced')) rememberUnsynced();
@@ -272,7 +277,9 @@ function authReady() {
 // --- Automatic daily backups ---
 // Snapshots the whole data object to families/{code}/backups/{date} once per
 // day per device, keeps the newest 14. Restore UI lives in Settings.
-async function backupIfNeeded() {
+let _backupRun = null; // one backup at a time: the boot timer and the server's first copy can both ask
+function backupIfNeeded() { return _backupRun || (_backupRun = _backupOnce().finally(() => { _backupRun = null; })); }
+async function _backupOnce() {
   if (!firebaseReady || !familyCode || !db) return;
   if (!_snapshotSeen) return; // only once family data has loaded from the server
   const today = dateKey(new Date());
@@ -364,7 +371,8 @@ function startListeningNow() {
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
     } else if (first) refreshAfterFirstSnapshot();
-    if (first && !IS_KITCHEN) backupIfNeeded();
+    // Today's backup, a little after the family's data is in (the main app only)
+    if (first && !IS_KITCHEN) setTimeout(backupIfNeeded, 12000);
   }, err => {
     console.log('Listen error:', err);
     // Try again with backoff (sign-in may still be finishing, or the network dropped)
@@ -395,12 +403,12 @@ function mergeRemote(remote) {
   });
   return changed;
 }
-// Once family data has loaded, re-render what waited for it (expired consequences on Home, the kitchen's daily
-// fact), unless someone is typing there (then it runs with the next render)
+// Once family data has loaded, run what waited for it: an expired consequence on Home (only if one is due, and
+// not under someone typing; otherwise the next Home render does it) and the kitchen's daily fact
 function refreshAfterFirstSnapshot() {
   const a = document.activeElement, typing = !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
-  const home = document.getElementById('view-home');
-  if (home && home.classList.contains('active') && !typing) refreshCurrentView();
+  const home = document.getElementById('view-home'), today = new Date(); today.setHours(0, 0, 0, 0);
+  if (home && home.classList.contains('active') && !typing && (data.consequences || []).some(c => consequenceDue(c, today))) renderConsequences();
   if (fridgeOpen()) renderFridgeMode();
 }
 
@@ -1158,6 +1166,13 @@ function applyClaudeSummaries(summaries) {
 // ===========================================================================
 // CONSEQUENCES TRACKER
 // ===========================================================================
+// Past its last day and not resolved yet (a corrupted date is left for manual resolution)
+function consequenceDue(c, today) {
+  if (c.resolved) return false;
+  const start = new Date(c.startDate + 'T00:00:00'); if (isNaN(start)) return false;
+  const end = new Date(start); end.setDate(end.getDate() + c.days);
+  return today >= end;
+}
 function renderConsequences() {
   const el = document.getElementById('homeConsequences');
   if (!el) return;
@@ -1177,11 +1192,7 @@ function renderConsequences() {
   // Wait for the family data to load, so an old local copy isn't what gets saved
   const waitForSync = firebaseReady && familyCode && !_snapshotSeen;
   consequences.forEach(c => {
-    if (c.resolved || waitForSync) return;
-    const start = new Date(c.startDate+'T00:00:00');
-    if (isNaN(start)) return; // corrupted date — leave it for manual resolution
-    const end = new Date(start); end.setDate(end.getDate() + c.days);
-    if (today >= end) { c.resolved = true; autoResolved.push(c); }
+    if (!waitForSync && consequenceDue(c, today)) { c.resolved = true; autoResolved.push(c); }
   });
   if (autoResolved.length) {
     persist();
@@ -6082,8 +6093,7 @@ if (IS_KITCHEN) {
 } else {
   if(familyCode) {
     startListening();
-    showApp();
-    setTimeout(backupIfNeeded, 12000); // also runs when the server's copy first arrives (startListeningNow)
+    showApp(); // today's backup follows the server's first copy (startListeningNow)
   } else {
     showSetup();
   }
