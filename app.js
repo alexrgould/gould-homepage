@@ -280,6 +280,19 @@ function authReady() {
 // day per device, keeps the newest 14. Restore UI lives in Settings.
 let _backupRun = null; // one backup at a time: the boot timer and the server's first copy can both ask
 function backupIfNeeded() { return _backupRun || (_backupRun = _backupOnce().finally(() => { _backupRun = null; })); }
+// A backup taken now under its own name (before a bulk change), whatever today's has done. Resolves true once saved.
+async function backupNow(label) {
+  if (!firebaseReady || !familyCode || !db || navigator.onLine === false) return false;
+  try {
+    await authReady();
+    const payload = {};
+    SYNC_FIELDS.forEach(f => { payload[f] = _syncFieldValue(f); });
+    payload.savedAt = firebase.firestore.FieldValue.serverTimestamp();
+    const save = db.collection(FAMILIES).doc(familyCode).collection('backups').doc(dateKey(new Date()) + '-' + label).set(payload);
+    await Promise.race([save, new Promise((_, no) => setTimeout(() => no(new Error('timed out')), 15000))]);
+    return true;
+  } catch (e) { console.log('Backup failed:', e); return false; }
+}
 async function _backupOnce() {
   if (!firebaseReady || !familyCode || !db) return;
   if (!_snapshotSeen) return; // only once family data has loaded from the server
@@ -3602,6 +3615,99 @@ function guessCategory(name) {
   if(['frozen','ice cream'].some(p=>n.includes(p)))return'Frozen';
   if(['juice','wine','beer','soda','coffee','tea','broth','stock','coconut milk'].some(p=>n.includes(p)))return'Beverages';
   return'Pantry';
+}
+
+// ===========================================================================
+// TIDY UP RECIPES: a one-time cleanup of recipes saved by the old importer
+// ===========================================================================
+// Only what is clearly a leftover changes; the family sees every change first, and a backup is saved before.
+const _TIDY_META_LINE = /^(source|tags?|image|photo|nutrition(\s+facts)?|keywords|author|category|course|cuisine)\s*:/i;
+const _TIDY_SERVES = /^(?:serves|servings|yield|makes)\s*:?\s*(\d+)(?:\s*(?:-|–|to)\s*\d+)?\s*(?:servings?|people|persons?|portions?)?\s*\.?$/i;
+const _TIDY_TIME = /^(prep|cook|total|active|inactive|bake)(?:\s+time)?\s*:?\s*((?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m)\.?\s*)+)$/i;
+// One ingredient row as it should be: [] for a heading saved as an ingredient, else one row
+function tidyIngredient(i) {
+  const name = decodeEntities(i.name || '').replace(/⁄/g, '/').trim(), qty = decodeEntities(i.quantity || '').replace(/⁄/g, '/').trim();
+  if (!qty && isIngredientHeading(name)) return [];
+  // The old importer's leftovers: glue amount and name back into the line and read it again
+  let line = null;
+  if (!qty && /^(\d|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/.test(name)) line = name;                     // "½ cup milk" all in the name
+  else if (qty && /^(s|es|\.)(\s|$)/.test(name)) line = qty + name;                     // "2 head" + "s garlic"
+  else if (qty && /^\/\s*\d/.test(name)) line = qty + name;                            // "1" + "/2 cup sugar"
+  else if (/^\d+(\.\d+)?$/.test(qty) && /^((to|or|-|–)\s*\d|\(\s*\d|(g|kg|ml|l|cl|dl|sticks?|packages?|pkgs?|jars?|tins?|bottles?|packets?|bags?|box(es)?|cartons?|containers?)\b)/i.test(name)) line = qty + ' ' + name; // "2" + "to 3 cloves garlic"
+  if (line) { const p = parseIngredientLine(line); if (p && p.quantity) return [{ ...i, name: p.name, quantity: p.quantity }]; }
+  return name !== (i.name || '') || qty !== (i.quantity || '') ? [{ ...i, name, quantity: qty }] : [i];
+}
+// Steps as they should be; leading "Serves 4." / "Prep 5 min." sentences and Source:/Tags: lines go to meta
+function tidyNotes(notes, meta) {
+  let t = String(notes || '');
+  if (/&(#\d+|#x[0-9a-f]+|[a-z]+\d*);|<\/?[a-z][^>]*>/i.test(t)) t = pageText(t);
+  meta.split = (t.match(/([a-z)])\.([A-Z][a-z])/g) || []).length;
+  t = t.replace(/([a-z)])\.([A-Z][a-z])/g, '$1.\n$2');
+  const out = [];
+  t.split('\n').forEach(line => {
+    line = line.trim(); if (!line) return;
+    if (_TIDY_META_LINE.test(line)) { meta.dropped.push(line); return; }
+    const sents = line.split(/(?<=\.)\s+/); let i = 0;
+    for (; i < sents.length; i++) {
+      const x = sents[i].trim(), sv = x.match(_TIDY_SERVES), tm = x.replace(/\.$/, '').match(_TIDY_TIME);
+      if (sv) { if (!meta.servings) meta.servings = +sv[1]; }
+      else if (tm) { const m = isoMinutes(tm[2]); if (/total/i.test(tm[1])) meta.total = m; else meta.parts = (meta.parts || 0) + m; }
+      else break;
+      meta.dropped.push(x);
+    }
+    const rest = sents.slice(i).join(' ').trim(); if (rest) out.push(rest);
+  });
+  return out.join('\n');
+}
+// What tidying would change in one recipe, or null if nothing
+function tidyRecipe(r) {
+  const changes = [], meta = { dropped: [] }, q = s => '“' + s + '”';
+  const name = decodeEntities(r.name || '').trim();
+  if (name !== (r.name || '')) changes.push('Name: ' + name);
+  const ingredients = [];
+  (r.ingredients || []).forEach(i => {
+    const out = tidyIngredient(i);
+    if (!out.length) changes.push('Removed the heading ' + q(i.name));
+    else if (out[0] !== i) changes.push(q([i.quantity, i.name].filter(Boolean).join(' ')) + ' → amount ' + q(out[0].quantity || '') + ', name ' + q(out[0].name));
+    ingredients.push(...out);
+  });
+  const notes = tidyNotes(r.notes, meta), before = String(r.notes || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
+  if (notes !== before.join('\n')) {
+    const split = meta.split;
+    const what = [meta.dropped.length ? 'removed ' + meta.dropped.slice(0, 2).map(d => q(d.length > 40 ? d.slice(0, 40) + '…' : d)).join(', ') + (meta.dropped.length > 2 ? ` and ${meta.dropped.length - 2} more` : '') : '', split > 0 ? `${split} run-together step${split === 1 ? '' : 's'} split` : '', /&|</.test(r.notes || '') ? 'symbol codes fixed' : ''].filter(Boolean);
+    changes.push('Steps: ' + (what.join('; ') || 'tidied'));
+  }
+  const servings = !r.servings && meta.servings ? meta.servings : 0, cookMinutes = !r.cookMinutes ? meta.total || meta.parts || 0 : 0;
+  if (servings) changes.push('Servings: ' + servings);
+  if (cookMinutes) changes.push('Cook time: ' + cookMinutes + ' min');
+  return changes.length ? { id: r.id, name, ingredients, notes, servings, cookMinutes, changes } : null;
+}
+function openTidyRecipes() {
+  const found = (data.recipes || []).map(tidyRecipe).filter(Boolean), el = document.getElementById('tidyContent');
+  el.innerHTML = !found.length ? '<p style="font-size:14px;color:var(--text-secondary);">Nothing to tidy: your recipes look clean.</p>'
+    : `<p style="font-size:13px;color:var(--text-secondary);margin-bottom:8px;">${found.length} of ${data.recipes.length} recipes can be tidied. Untick any you'd rather leave as they are.</p>` +
+      found.map(t => `<label class="tidy-item"><input type="checkbox" data-tidy="${escAttr(t.id)}" checked> ${esc(t.name)}<ul>${t.changes.slice(0, 8).map(c => `<li>${esc(c)}</li>`).join('')}${t.changes.length > 8 ? `<li>…and ${t.changes.length - 8} more</li>` : ''}</ul></label>`).join('') +
+      `<p style="font-size:12px;color:var(--text-secondary);margin:10px 0;">Do this on one device while nobody else is editing recipes. A backup is saved first, so Settings → Backups can undo it.</p><button class="btn btn-primary btn-block" id="tidyApplyBtn" onclick="applyTidyRecipes()">Tidy the ticked recipes</button>`;
+  document.getElementById('tidyModal').classList.add('open');
+}
+function closeTidyRecipes() { document.getElementById('tidyModal').classList.remove('open'); }
+async function applyTidyRecipes() {
+  const ids = [...document.querySelectorAll('#tidyContent input[data-tidy]:checked')].map(el => el.dataset.tidy), btn = document.getElementById('tidyApplyBtn');
+  if (!ids.length) { toast('Nothing ticked'); return; }
+  btn.disabled = true; btn.textContent = 'Saving a backup…';
+  if (firebaseReady && familyCode) {
+    if (!(await backupNow('before-tidy'))) { toast("Couldn't save a backup first, so nothing changed. Check your connection and try again."); btn.disabled = false; btn.textContent = 'Tidy the ticked recipes'; return; }
+  } else if (!confirm("This device doesn't sync, so no backup can be saved first. Tidy anyway?")) { btn.disabled = false; btn.textContent = 'Tidy the ticked recipes'; return; }
+  let n = 0;
+  ids.forEach(id => {
+    const r = data.recipes.find(x => x.id === id), t = r && tidyRecipe(r); if (!t) return; // worked out again: the recipe may have changed since
+    r.name = t.name; r.ingredients = t.ingredients; r.notes = t.notes;
+    if (t.servings) r.servings = t.servings;
+    if (t.cookMinutes) r.cookMinutes = t.cookMinutes;
+    n++;
+  });
+  persist(); closeTidyRecipes(); renderRecipes();
+  toast(`Tidied ${n} recipe${n === 1 ? '' : 's'}.` + (firebaseReady && familyCode ? ' The backup from before is in Settings → Backups.' : ''));
 }
 
 // ===========================================================================

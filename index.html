@@ -361,6 +361,12 @@
     </div>
 
     <div class="card" style="margin-bottom:16px;">
+      <h3 style="margin-bottom:8px;">Tidy Up Recipes</h3>
+      <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Fixes recipes saved by the old importer: section labels saved as ingredients, amounts stuck in the name, symbol codes like &amp;amp;, run-together steps and junk lines. You see every change before anything is saved.</p>
+      <button class="btn btn-secondary btn-block" onclick="openTidyRecipes()">Check my recipes</button>
+    </div>
+
+    <div class="card" style="margin-bottom:16px;">
       <h3 style="margin-bottom:8px;">Cuisine Types</h3>
       <p style="font-size:13px; color:var(--text-secondary); margin-bottom:10px;">Manage cuisine categories for organizing recipes.</p>
       <div id="cuisinesList"></div>
@@ -526,6 +532,16 @@
 </div>
 
 <!-- URL IMPORT -->
+<div class="modal-overlay" id="tidyModal">
+  <div class="modal">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h2>Tidy Up Recipes</h2>
+      <button style="background:none; border:none; font-size:24px; color:var(--text-secondary);" onclick="closeTidyRecipes()" aria-label="Close">&times;</button>
+    </div>
+    <div id="tidyContent"></div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="urlImportModal">
   <div class="modal">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
