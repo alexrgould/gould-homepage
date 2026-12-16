@@ -118,7 +118,8 @@ let _snapshotSeen = false, _saveFailToasted = false, _listenRetry = 0;
 const _hash = s => { s = s === undefined ? '' : s; let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + s.length; };
 let _replay = null; // loaded at startup, used on the first copy from the server
 function rememberUnsynced() {
-  if (!firebaseReady || !familyCode) return;
+  // Also when Firebase is set up but its scripts didn't load (a cold start offline): the next start sends them
+  if (!familyCode || firebaseConfig.apiKey === 'YOUR_API_KEY') return;
   const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
   // Per unit: what the doc had as far as this device knew (for a unit still waiting for its check, the doc value
   // from its record), then this device's value. A section whose doc state isn't known (a restore or a new family
@@ -412,9 +413,10 @@ function refreshAfterFirstSnapshot() {
   if (fridgeOpen()) renderFridgeMode();
 }
 
+// Re-render the visible view after a sync change (a refresh: no backups download or Sonos lookup)
 function refreshCurrentView() {
   const active = document.querySelector('.view.active');
-  if (active) showView(active.id.replace('view-', ''));
+  if (active) showView(active.id.replace('view-', ''), true);
 }
 
 // ===========================================================================
@@ -492,7 +494,7 @@ function leaveFamily() {
 // ===========================================================================
 // VIEW SWITCHING
 // ===========================================================================
-function showView(name) {
+function showView(name, refresh) {
   const target = document.getElementById('view-' + name);
   // Re-renders of the already-visible view (weather/calendar/sync refreshes) must NOT
   // touch the classes — re-adding .active restarts entrance animations and flickers
@@ -507,7 +509,7 @@ function showView(name) {
   if (name === 'plan') renderMealPlan();
   if (name === 'grocery') renderGrocery();
   if (name === 'staples') renderStaples();
-  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=LS.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadFamilySettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); loadSonosSettings(); loadWeatherSettings(); }
+  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); if (!refresh) renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=LS.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadFamilySettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); if (!refresh) loadSonosSettings(); loadWeatherSettings(); }
 }
 
 // ===========================================================================
@@ -1222,7 +1224,7 @@ function renderConsequences() {
       // Progress bar
       html += `<div style="background:var(--border);border-radius:3px;height:4px;margin-top:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;border-radius:3px;background:${bgColor};transition:width 0.3s;"></div></div>`;
       html += `</div>`;
-      html += `<button class="consequence-done-btn" onclick="resolveConsequence('${c.id}')">End early</button>`;
+      html += `<button class="consequence-done-btn" onclick="resolveConsequence(${jsArg(c.id)})">End early</button>`;
       html += `</div>`;
     });
     html += `</div>`;
@@ -1593,13 +1595,13 @@ function renderHome() {
     const wNote = todayWeatherNote();
     card.innerHTML = tonight
       ? `<div class="hero-card">
-          <div onclick="showRecipeDetail('${tonight.id}')">
+          <div onclick="showRecipeDetail(${jsArg(tonight.id)})">
             <div class="hero-label">Tonight's Dinner</div>
             <div class="hero-title">${esc(tonight.name)}</div>
             <div class="hero-sub">${tonight.ingredients.length} ingredients${wNote ? ' · ' + wNote : ''}</div>
           </div>
           <div style="display:flex;gap:8px;margin-top:14px;">
-            <button class="btn btn-primary" style="flex:1;" onclick="event.stopPropagation();openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>
+            <button class="btn btn-primary" style="flex:1;" onclick="event.stopPropagation();openCookMode(${jsArg(tonight.id)})">👨‍🍳 Start cooking</button>
             <button class="btn btn-secondary btn-sm" style="border:1px solid rgba(255,255,255,0.35);" onclick="event.stopPropagation();pickTonight()" title="Swap for something else">🎲</button>
           </div>
         </div>`
@@ -1938,7 +1940,7 @@ function renderRecipes() {
       const badge = c >= 3 ? ' <span style="font-size:11px;background:var(--accent-light);color:var(--accent);padding:1px 6px;border-radius:4px;font-weight:600;">★ Standard</span>' : '';
       const avg = getAverageRating(r.id);
       const stars = avg > 0 ? ' · <span style="color:#f5a623;">' + '★'.repeat(Math.round(avg)) + '</span> ' + avg.toFixed(1) : '';
-      return `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}${badge}</div><div class="card-sub">${showCuisine&&r.cuisine?esc(r.cuisine)+' · ':''}${r.ingredients.length} ingredient${r.ingredients.length!==1?'s':''}${c?' · made '+c+'x':''}${stars}</div></div>`;
+      return `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}${badge}</div><div class="card-sub">${showCuisine&&r.cuisine?esc(r.cuisine)+' · ':''}${r.ingredients.length} ingredient${r.ingredients.length!==1?'s':''}${c?' · made '+c+'x':''}${stars}</div></div>`;
     }
 
     // If searching, show flat list (easier to scan results)
@@ -1973,7 +1975,7 @@ function renderRecipes() {
   if (standards.length) {
     dhtml += '<div style="margin-top:24px;"><h2 style="display:flex;align-items:center;gap:8px;">★ Your Standards</h2><p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">Your family\'s greatest hits — made 3+ times.</p>';
     const { counts } = getRecipeStats();
-    dhtml += standards.slice(0,5).map(r => `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Made ${counts[r.id]} times</div></div>`).join('');
+    dhtml += standards.slice(0,5).map(r => `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Made ${counts[r.id]} times</div></div>`).join('');
     dhtml += '</div>';
   }
 
@@ -1984,7 +1986,7 @@ function renderRecipes() {
     dhtml += '<div style="margin-top:24px;"><h2 style="display:flex;align-items:center;gap:8px;">🔄 Bring It Back</h2><p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">Recipes you haven\'t made in a while.</p>';
     dhtml += bringBack.slice(0,5).map(r => {
       const last = lastUsed[r.id]; const ago = last ? Math.round((Date.now()-new Date(last).getTime())/(7*24*60*60*1000)) : '?';
-      return `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Last made ~${ago} weeks ago</div></div>`;
+      return `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Last made ~${ago} weeks ago</div></div>`;
     }).join('');
     dhtml += '</div>';
   }
@@ -2018,7 +2020,7 @@ function showRecipeDetail(id) {
     if (useCount >= 3) html += ' ★';
     html += '</p>';
   }
-  html += `<button class="btn btn-primary" style="width:100%;margin-bottom:14px;" onclick="openCookMode('${r.id}')">👨‍🍳 Cook this</button>`;
+  html += `<button class="btn btn-primary" style="width:100%;margin-bottom:14px;" onclick="openCookMode(${jsArg(r.id)})">👨‍🍳 Cook this</button>`;
   const appl = anovaConfigured() ? detectAppliance(r) : null;
   if (appl) {
     const isOven = appl.type === 'oven';
@@ -2045,12 +2047,12 @@ function showRecipeDetail(id) {
   }
   if (r.notes) {
     html += `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Steps${r.stepsAI ? ' <span style="font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-light);padding:1px 6px;border-radius:4px;vertical-align:middle;">✨ AI-written</span>' : ''}</h3>`;
-    if (aiAvailable()) html += `<button onclick="rewriteRecipeSteps('${r.id}', this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
+    if (aiAvailable()) html += `<button onclick="rewriteRecipeSteps(${jsArg(r.id)}, this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
     html += `</div>`;
     html += `<p style="font-size:15px;white-space:pre-wrap;color:var(--text-secondary);">${esc(r.notes)}</p>`;
-    if (r.prevNotes) html += `<button onclick="restorePrevSteps('${r.id}')" style="background:none;border:none;font-size:12px;color:var(--text-secondary);cursor:pointer;padding:4px 0;">↩︎ Restore previous steps</button>`;
+    if (r.prevNotes) html += `<button onclick="restorePrevSteps(${jsArg(r.id)})" style="background:none;border:none;font-size:12px;color:var(--text-secondary);cursor:pointer;padding:4px 0;">↩︎ Restore previous steps</button>`;
   } else if (aiAvailable()) {
-    html += `<button class="btn btn-secondary" style="width:100%;margin-bottom:6px;" onclick="generateRecipeSteps('${r.id}', this)">✨ Write steps with AI</button>`;
+    html += `<button class="btn btn-secondary" style="width:100%;margin-bottom:6px;" onclick="generateRecipeSteps(${jsArg(r.id)}, this)">✨ Write steps with AI</button>`;
     html += `<p style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">No steps yet — Claude writes them from the ingredient list. They power Cook Mode and sync to every device.</p>`;
   }
 
@@ -2063,7 +2065,7 @@ function showRecipeDetail(id) {
   html += `<div id="detailStars" style="display:flex;gap:2px;">`;
   for (let s = 1; s <= 5; s++) {
     const filled = s <= Math.round(avgRating);
-    html += `<button onclick="rateRecipe('${r.id}',${s})" style="background:none;border:none;font-size:24px;cursor:pointer;padding:2px;color:${filled ? '#f5a623' : '#ddd'};">${filled ? '★' : '☆'}</button>`;
+    html += `<button onclick="rateRecipe(${jsArg(r.id)},${s})" style="background:none;border:none;font-size:24px;cursor:pointer;padding:2px;color:${filled ? '#f5a623' : '#ddd'};">${filled ? '★' : '☆'}</button>`;
   }
   html += `</div>`;
   if (ratingCount) html += `<span id="detailRatingLabel" style="font-size:13px;color:var(--text-secondary);">${avgRating.toFixed(1)} (${ratingCount} rating${ratingCount>1?'s':''})</span>`;
@@ -2075,7 +2077,7 @@ function showRecipeDetail(id) {
   html += `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Nutrition Estimate</h3>`;
   const apiKey = LS.getItem('nutrition_api_key');
   if (apiKey) {
-    html += `<button class="btn btn-sm btn-secondary" onclick="fetchNutrition('${r.id}')" style="font-size:11px;">Estimate</button>`;
+    html += `<button class="btn btn-sm btn-secondary" onclick="fetchNutrition(${jsArg(r.id)})" style="font-size:11px;">Estimate</button>`;
   } else {
     html += `<span style="font-size:11px;color:var(--text-secondary);cursor:pointer;" onclick="showView('sync')">Add free USDA key in Settings</span>`;
   }
@@ -2277,7 +2279,7 @@ function openRecipeModal(editId) {
   document.getElementById('deleteRecipeBtn').style.display = r?'inline-flex':'none';
   // Populate cuisine dropdown
   const cuisineEl = document.getElementById('recipeCuisine');
-  cuisineEl.innerHTML = '<option value="">Select a cuisine...</option>' + getCuisines().map(c=>`<option ${(r&&r.cuisine)===c?'selected':''}>${c}</option>`).join('');
+  cuisineEl.innerHTML = '<option value="">Select a cuisine...</option>' + getCuisines().map(c=>`<option ${(r&&r.cuisine)===c?'selected':''}>${esc(c)}</option>`).join('');
   document.getElementById('ingredientRows').innerHTML = '';
   if (r && r.ingredients.length) r.ingredients.forEach(i=>addIngredientRow(i.name,i.quantity,i.category)); else addIngredientRow();
   document.getElementById('recipeModal').classList.add('open');
@@ -2473,63 +2475,9 @@ function showProxyInstructions() {
   const el = document.getElementById('claudeProxyHelp');
   if (el.style.display !== 'none') { el.style.display = 'none'; return; }
   el.style.display = 'block';
-  el.innerHTML = `<strong>Free Cloudflare Worker Setup (3 min):</strong><br>
-1. Go to <a href="https://dash.cloudflare.com/" target="_blank" style="color:var(--blue);">dash.cloudflare.com</a> and create a free account<br>
-2. Go to Workers & Pages → Create → "Hello World" template<br>
-3. Replace the code with the proxy code below, then click Deploy<br>
-4. <strong>Recommended:</strong> Worker → Settings → Variables and Secrets → Add → Type: <em>Secret</em>, Name: <code>ANTHROPIC_API_KEY</code>, Value: your <code>sk-ant-...</code> key. Your key then stays on the Worker and you can leave the API key field above empty.<br>
-5. Optional: add another variable <code>ALLOWED_ORIGIN</code> = your site origin (e.g. <code>https://username.github.io</code>) so only your app can use the proxy<br>
-6. Copy the worker URL (e.g. <code>https://my-proxy.username.workers.dev</code>) into the Proxy URL field above<br><br>
-<strong>Worker code:</strong><br>
-<pre style="background:var(--surface);padding:8px;border-radius:4px;font-size:11px;overflow-x:auto;white-space:pre-wrap;border:1px solid var(--border);">export default {
-  async fetch(request, env) {
-    const allowedOrigin = env.ALLOWED_ORIGIN || '*';
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': allowedOrigin,
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, x-api-key, anthropic-version',
-      'Vary': 'Origin',
-    };
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: corsHeaders });
-    }
-    if (request.method !== 'POST') {
-      return new Response('Method not allowed', { status: 405 });
-    }
-    const origin = request.headers.get('Origin') || '';
-    if (env.ALLOWED_ORIGIN &amp;&amp; origin &amp;&amp; origin !== env.ALLOWED_ORIGIN) {
-      return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
-    const body = await request.text();
-    const apiKey = env.ANTHROPIC_API_KEY || request.headers.get('x-api-key');
-    if (!apiKey) {
-      return new Response(JSON.stringify({ error: 'No API key configured' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
-    const resp = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body
-    });
-    const data = await resp.text();
-    return new Response(data, {
-      status: resp.status,
-      headers: {
-        'Content-Type': 'application/json',
-        ...corsHeaders,
-      }
-    });
-  }
-};</pre>`;
+  el.innerHTML = `<strong>Family-wide AI through a Cloudflare Worker</strong><br>
+Use <code>workers/family-worker.js</code> from this app's repository, not a hand-written proxy: it only forwards Claude requests, and it also handles Calendar, Sonos, the natural voice and recipe import. <code>docs/self-hosting.md</code> has the steps: deploy it, add the <code>ANTHROPIC_API_KEY</code> secret, and set <code>ALLOWED_ORIGIN</code> to <code>${esc(location.origin)}</code>.<br>
+Running your own copy of the site? Put the Worker's address in <code>aiWorkerUrl</code> in config.js. Otherwise paste its https:// address above; it applies to the whole family.`;
 }
 
 async function callClaude(userPrompt, opts = {}) {
@@ -2905,8 +2853,7 @@ async function rewriteRecipeSteps(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Rewriting…'; }
   const oldNotes = r.notes;
   try {
-    r.notes = ''; // so the generator treats it as fresh
-    await generateStepsForRecipe(r);
+    await generateStepsForRecipe(r); // the prompt doesn't use the old steps, so they stay in place meanwhile
     const live = data.recipes.find(x => x.id === id) || r;
     live.prevNotes = oldNotes;
     persist();
@@ -3043,7 +2990,7 @@ Reply ONLY as JSON:
       html += `<div style="padding:12px;background:var(--bg);border-radius:var(--radius);margin-bottom:10px;">`;
       html += `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">`;
       html += `<strong style="font-size:15px;">${esc(idea.name)}${bookRecipe ? ' <span style="font-size:10px;color:var(--accent);background:var(--accent-light);padding:1px 6px;border-radius:4px;">in your book</span>' : ''}</strong>`;
-      if (bookRecipe) html += `<button class="btn btn-sm btn-primary" style="flex-shrink:0;" onclick="closeFridgeIdeas();showRecipeDetail('${bookRecipe.id}')">Open</button>`;
+      if (bookRecipe) html += `<button class="btn btn-sm btn-primary" style="flex-shrink:0;" onclick="closeFridgeIdeas();showRecipeDetail(${jsArg(bookRecipe.id)})">Open</button>`;
       html += `</div>`;
       if (idea.note) html += `<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">${esc(idea.note)}</div>`;
       if (idea.uses && idea.uses.length) html += `<div style="font-size:12px;margin-top:5px;">✅ Uses: ${esc(idea.uses.join(', '))}</div>`;
@@ -3348,10 +3295,10 @@ async function testBlogFeeds() {
           html += `<div style="font-size:11px;color:green;">✅ rss2json + ${esc(shortUrl)}: ${j.items.length} items — "${esc(j.items[0].title)}"</div>`;
           break;
         } else {
-          html += `<div style="font-size:11px;color:orange;">⚠️ rss2json + ${esc(shortUrl)}: ${j.message || 'no items'}</div>`;
+          html += `<div style="font-size:11px;color:orange;">⚠️ rss2json + ${esc(shortUrl)}: ${esc(j.message || 'no items')}</div>`;
         }
       } catch(e) {
-        html += `<div style="font-size:11px;color:red;">❌ rss2json + ${esc(shortUrl)}: ${e.message}</div>`;
+        html += `<div style="font-size:11px;color:red;">❌ rss2json + ${esc(shortUrl)}: ${esc(e.message)}</div>`;
       }
       // Test XML via corsproxy
       try {
@@ -3365,7 +3312,7 @@ async function testBlogFeeds() {
           html += `<div style="font-size:11px;color:orange;">⚠️ corsproxy XML + ${esc(shortUrl)}: got ${txt.length} bytes but no parseable items</div>`;
         }
       } catch(e) {
-        html += `<div style="font-size:11px;color:red;">❌ corsproxy XML + ${esc(shortUrl)}: ${e.message}</div>`;
+        html += `<div style="font-size:11px;color:red;">❌ corsproxy XML + ${esc(shortUrl)}: ${esc(e.message)}</div>`;
       }
     }
     html += '</div>';
@@ -3498,7 +3445,7 @@ async function importFromUrl() {
     document.getElementById('recipeUrl').value=url;
     document.getElementById('recipeNotes').value=notes;
     document.getElementById('deleteRecipeBtn').style.display='none';
-    document.getElementById('recipeCuisine').innerHTML='<option value="">Select a cuisine...</option>'+getCuisines().map(c=>`<option>${c}</option>`).join('');
+    document.getElementById('recipeCuisine').innerHTML='<option value="">Select a cuisine...</option>'+getCuisines().map(c=>`<option>${esc(c)}</option>`).join('');
     document.getElementById('ingredientRows').innerHTML='';
     ingredients.forEach(i=>addIngredientRow(i.name,i.quantity,i.category));
     if(!ingredients.length)addIngredientRow();
@@ -3681,7 +3628,7 @@ function renderMealPlan() {
       if (selectedCuisine === '★ Standards') filteredRecipes = data.recipes.filter(r=>standardIds.has(r.id));
       else if (selectedCuisine) filteredRecipes = data.recipes.filter(r=>r.cuisine===selectedCuisine);
       else filteredRecipes = data.recipes;
-      html+=`<select onchange="setMeal('${dk}',this.value)"><option value="">— pick a recipe —</option>${filteredRecipes.map(r=>`<option value="${r.id}" ${currentId===r.id?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`;
+      html+=`<select onchange="setMeal('${dk}',this.value)"><option value="">— pick a recipe —</option>${filteredRecipes.map(r=>`<option value="${escAttr(r.id)}" ${currentId===r.id?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`;
       // Claude's reasoning for this pick + one-tap swap to the alternate
       if (meals.length && meals[0].reason) {
         const alt = meals[0].altId ? data.recipes.find(r=>r.id===meals[0].altId) : null;
@@ -3704,7 +3651,7 @@ function renderMealPlan() {
         if (isCustom || (order && order._editing)) {
           html+=`<input type="text" id="dd-rest-${dk}" placeholder="Restaurant name" value="${escAttr(currentRest)}" onchange="saveDoorDash('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;">`;
         }
-        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?order.cost:''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?escAttr(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
+        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?escAttr(order.cost):''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?escAttr(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
       }
     } else {
       // Eating Out mode — restaurant name + optional notes
@@ -4328,7 +4275,7 @@ function loadSampleData() {
 // ===========================================================================
 // UTILITIES
 // ===========================================================================
-function esc(s){if(!s)return'';const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function esc(s){return s==null?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 // For a value inside an HTML attribute (quotes too), and for a string passed to a function in an onclick="…"
 const escAttr = s => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 const jsArg = s => escAttr(JSON.stringify(String(s == null ? '' : s)));
@@ -4667,7 +4614,7 @@ function renderCookStep() {
   }
   // No saved steps? Offer to have Claude write them right here.
   if (!(recipe.notes || '').trim() && aiAvailable()) {
-    html += `<button class="btn btn-primary" style="margin-top:18px;align-self:flex-start;font-size:16px;padding:12px 20px;" onclick="generateRecipeSteps('${recipe.id}', this)">✨ Write steps with AI</button>`;
+    html += `<button class="btn btn-primary" style="margin-top:18px;align-self:flex-start;font-size:16px;padding:12px 20px;" onclick="generateRecipeSteps(${jsArg(recipe.id)}, this)">✨ Write steps with AI</button>`;
   }
   document.getElementById('cookStep').innerHTML = html;
   document.getElementById('cookPrevBtn').style.visibility = idx === 0 ? 'hidden' : 'visible';
@@ -5197,7 +5144,7 @@ function renderFridgeMode() {
          ${subBits.length ? '<div class="fm-dish-sub">' + subBits.join(' · ') + '</div>' : ''}
          ${metaLine ? '<div class="fm-dish-meta">' + metaLine + '</div>' : ''}`
       : `<div class="fm-dish">Not planned yet</div><div class="fm-dish-sub">Open the app to pick something</div>`;
-    if (tonight) dinnerActions = `<button class="fm-cook-btn" onclick="openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>
+    if (tonight) dinnerActions = `<button class="fm-cook-btn" onclick="openCookMode(${jsArg(tonight.id)})">👨‍🍳 Start cooking</button>
            <button class="fm-recipe-btn" onclick="openFridgeDay('${todayKey}')">📖 Recipe</button>`;
   }
 
@@ -5275,7 +5222,7 @@ function openFridgeDay(k, refresh) {
     const steps = (r.notes || '').trim() ? parseCookSteps(r) : [];
     head = `<div class="fmr-name">${esc(r.name)}</div>${meta ? `<div class="fmr-meta">${meta}</div>` : ''}
       ${url ? `<div class="fmr-actions"><a class="fmr-link" href="${url}" target="_blank" rel="noopener">View original ↗</a></div>` : ''}`;
-    action = `<button class="fm-cook-btn" onclick="fmStartCooking('${r.id}')">👨‍🍳 Start cooking</button>`;
+    action = `<button class="fm-cook-btn" onclick="fmStartCooking(${jsArg(r.id)})">👨‍🍳 Start cooking</button>`;
     cols = `<div class="fmr-col"><h4>Ingredients</h4>${ingr ? `<ul class="fmr-ingr">${ingr}</ul>` : '<p class="fmr-none">No ingredients listed.</p>'}</div>
       <div class="fmr-col"><h4>Steps</h4>${steps.length ? `<ol class="fmr-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`
         : '<p class="fmr-none">No steps saved yet. Add them in the app, or cook from the ingredients.</p>'}</div>`;
@@ -5959,7 +5906,7 @@ function saveScenesFromForm() {
 function renderSceneSettings() {
   const el = document.getElementById('sonosScenes'); if (!el) return;
   if (!_sonosGroups.length) { el.innerHTML = '<p style="font-size:12px;color:var(--text-secondary);">Connect Sonos to set up scenes.</p>'; return; }
-  const roomOpts = g => _sonosGroups.map(x => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const roomOpts = g => _sonosGroups.map(x => `<option value="${escAttr(x.id)}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   const favOpts = fid => '<option value="">— favorite —</option>' + _sonosFavorites.map(x => `<option value="${escAttr(x.id)}" ${x.id === fid ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   el.innerHTML = SCENES.map(w => { const c = getScene(w); return `<div style="margin-bottom:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:4px;">${SCENE_LABEL[w]}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -5984,7 +5931,7 @@ function renderSonosControls(target) {
   const el = document.getElementById(target || _sonosRenderTarget); if (!el) return;
   if (!sonosTokens()) { el.innerHTML = '<p style="font-size:14px;color:var(--text-secondary);">Not connected. Tap "Connect Sonos" in Settings.</p>'; return; }
   if (!_sonosGroups.length) { el.innerHTML = '<p style="font-size:14px;color:var(--text-secondary);">Loading rooms…</p>'; return; }
-  const opts = _sonosGroups.map(g => `<option value="${g.id}" ${g.id === _sonosGroupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+  const opts = _sonosGroups.map(g => `<option value="${escAttr(g.id)}" ${g.id === _sonosGroupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
   let html = `<div class="anova-row"><label>Room</label><select onchange="_sonosGroupId=this.value" style="flex:1;">${opts}</select></div>
     <div style="display:flex;gap:8px;align-items:center;margin:14px 0;">
       <button class="btn btn-secondary" onclick="sonosCmd('skipToPreviousTrack')" style="font-size:18px;">⏮</button>
