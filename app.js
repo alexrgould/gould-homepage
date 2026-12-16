@@ -3433,25 +3433,36 @@ function decodeEntities(s) {
   return String(s == null ? '' : s).replace(/&amp;(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, '&$1;') // encoded twice on some sites
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (m, e) => {
       if (e[0] === '#') { const n = /^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); try { return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m; } catch (x) { return m; } }
-      return _ENT[e] !== undefined ? _ENT[e] : _ENT[e.toLowerCase()] !== undefined ? _ENT[e.toLowerCase()] : m;
+      if (_ENT[e] !== undefined) return _ENT[e];
+      if (_ENT[e.toLowerCase()] !== undefined) return _ENT[e.toLowerCase()];
+      // The rarer ones (&scaron;, &yacute;): the browser knows them all (a parsed copy: nothing in it runs)
+      if (typeof DOMParser === 'undefined' || e.length > 31) return m;
+      if (!_entSeen.has(e) && _entSeen.size < 500) _entSeen.set(e, new DOMParser().parseFromString(m, 'text/html').documentElement.textContent);
+      return _entSeen.has(e) ? _entSeen.get(e) : m;
     });
 }
+const _entSeen = new Map();
 // Text from a recipe page field: entities decoded, tags out (a block's end becomes a line break), spaces tidied
 function pageText(s) {
-  s = decodeEntities(s).replace(/<br\s*\/?>|<\/(p|li|div|h[1-6]|tr|ol|ul)>/gi, '\n').replace(/<[^>]*>/g, '');
+  s = decodeEntities(s).replace(/<br\s*\/?>|<\/(p|li|div|h[1-6]|tr|ol|ul)>/gi, '\n').replace(/<\/?[a-z!][^<>]*>/gi, '');
   return decodeEntities(s).replace(/⁄/g, '/').replace(/[ \t  -​ ⁠﻿]+/g, ' ')
-    .split(/\r?\n/).map(l => l.trim()).filter(Boolean).join('\n');
+    .split(/\r\n?|\n/).map(l => l.trim()).filter(Boolean).join('\n');
 }
 // The Recipe object anywhere in a page's JSON-LD (top level, @graph, an ItemList, mainEntity, nested deeper)
 function findLdRecipe(html) {
   const isRecipe = o => [].concat(o['@type'] || []).some(t => /(^|[/#:])recipe$/i.test(String(t)));
+  // A Recipe with ingredients or steps; a bare one (a name and a link in a "related recipes" list) only if there's nothing better
+  const full = o => Object.keys(o).some(k => /^(recipeIngredient|ingredients|recipeInstructions)$/i.test(k));
+  // Some pages capitalise the keys ("RecipeInstructions"): read as the usual ones
+  const keys = r => { Object.keys(r).forEach(k => { const l = k[0].toLowerCase() + k.slice(1); if (r[l] === undefined) r[l] = r[k]; }); return r; };
+  let stub = null;
   const find = root => { // breadth first, so a top-level Recipe wins over one mentioned inside it
     let level = [root], seen = 0;
     for (let depth = 0; level.length && depth < 10; depth++) {
       const next = [];
       for (const o of level) {
         if (!o || typeof o !== 'object' || ++seen > 5000) continue;
-        if (!Array.isArray(o) && isRecipe(o)) return o;
+        if (!Array.isArray(o) && isRecipe(o)) { if (full(o)) return o; stub = stub || o; }
         (Array.isArray(o) ? o : Object.values(o)).forEach(v => { if (v && typeof v === 'object') next.push(v); });
       }
       level = next;
@@ -3460,14 +3471,14 @@ function findLdRecipe(html) {
   };
   // Pages' JSON-LD isn't always valid JSON: raw line breaks in strings, trailing commas, stray escapes, two objects in one block
   const fixes = [t => t, t => t.replace(/[\u0000-\u001f]+/g, ' '), t => t.replace(/,(\s*[}\]])/g, '$1'), t => t.replace(/\\(?!["\\/bfnrtu])/g, ''), t => '[' + t.replace(/}\s*{/g, '},{') + ']'];
-  const re = /<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi;
+  const re = /<script\b[^<>]*type\s*=\s*["']?application\/ld\+json["']?[^<>]*>([\s\S]*?)<\/script>/gi;
   let m;
   while ((m = re.exec(html))) {
-    let txt = m[1].trim().replace(/^<!--|-->$/g, '').replace(/^\s*(\/\/\s*)?<!\[CDATA\[|(\/\/\s*)?\]\]>\s*$/g, '').trim(), j;
+    let txt = m[1].trim().replace(/^<!--|-->$/g, '').replace(/^\s*(\/\/\s*)?<!\[CDATA\[|(\/\/\s*)?\]\]>\s*$/g, '').trim().replace(/;$/, ''), j;
     for (let i = 0; i < fixes.length; i++) { txt = i ? fixes[i](txt) : txt; try { j = JSON.parse(txt); break; } catch (e) { j = undefined; } }
-    const r = find(j); if (r) return r;
+    const r = find(j); if (r) return keys(r);
   }
-  return null;
+  return stub && keys(stub);
 }
 // The same fields from the page's markup, for pages without JSON-LD or with parts missing from it: schema.org
 // microdata, and the common WordPress recipe plugins (WP Recipe Maker, Tasty Recipes, Mediavine Create, Zip Recipes)
@@ -3476,59 +3487,98 @@ function recipeFromMarkup(html) {
   const doc = new DOMParser().parseFromString(html, 'text/html'); // a parsed copy: nothing in it runs or loads
   const scope = doc.querySelector('[itemtype*="schema.org/Recipe" i]') || doc;
   const text = el => (el.textContent || '').replace(/\s+/g, ' ').trim();
-  const first = sels => { for (const sel of sels) { const els = [...scope.querySelectorAll(sel)].filter(e => text(e)); if (els.length) return els; } return []; };
-  const prop = n => scope.querySelector(`[itemprop="${n}"]`);
+  // The first selector that matches, in the Recipe block or else the whole page; a match inside another is part of it
+  const first = sels => { for (const root of new Set([scope, doc])) for (const sel of sels) { const els = [...root.querySelectorAll(sel)].filter(e => text(e)); if (els.length) return els.filter(e => !els.some(o => o !== e && o.contains(e))); } return []; };
+  // The Recipe's own property; a name only if it is the Recipe's (not a breadcrumb's, the author's or the publisher's)
+  const prop = n => { const els = [...scope.querySelectorAll(`[itemprop="${n}"]`)]; return els.find(e => ((e.parentElement && e.parentElement.closest('[itemscope]')) || doc) === scope) || (n === 'name' ? null : els[0] || null); };
   const val = el => el ? (el.getAttribute('content') || el.getAttribute('datetime') || text(el)) : '';
-  const ingredients = first(['[itemprop="recipeIngredient"]', '[itemprop="ingredients"]', '.wprm-recipe-ingredient', '.tasty-recipes-ingredients li', '.mv-create-ingredients li', '.zrdn-ingredients-list li', '.ingredients li']).map(text);
-  // A microdata instructions block may hold the steps as list items or paragraphs
+  // An ingredient element may hold several lines (<br>, or its own list items, paragraphs or divs): kept apart
+  const lines = el => { const c = el.cloneNode(true); c.querySelectorAll('svg, button, script, style').forEach(e => e.remove()); c.querySelectorAll('br, li, p, div').forEach(e => e.after('\u0001')); return c.textContent.split('\u0001').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'); };
+  // A list printed twice (screen and print copies) is kept once
+  const once = a => a.length > 1 && a.length % 2 === 0 && a.slice(0, a.length / 2).join('\n') === a.slice(a.length / 2).join('\n') ? a.slice(0, a.length / 2) : a;
+  const ingredients = first(['[itemprop="recipeIngredient"]', '[itemprop="ingredients"]', '.wprm-recipe-ingredient', '.tasty-recipes-ingredients li', '.mv-create-ingredients li', '.zrdn-ingredients-list li', '.ingredients li']).map(lines);
+  // A microdata instructions block may hold the steps as list items or paragraphs (the innermost ones, so none repeats)
   let steps = first(['.wprm-recipe-instruction-text', '.tasty-recipes-instructions li', '.mv-create-instructions li', '.zrdn-instructions-list li', '[itemprop="recipeInstructions"]', '.instructions li']);
-  steps = steps.flatMap(el => { const parts = [...el.querySelectorAll('li, p')].map(text).filter(Boolean); return parts.length ? parts : [text(el)]; });
-  const name = val(prop('name')) || text(doc.querySelector('.wprm-recipe-name, .tasty-recipes-title, .mv-create-title, h1') || {});
+  steps = steps.flatMap(el => { const parts = [...el.querySelectorAll('li, p')].filter(e => !e.querySelector('li, p')).map(text).filter(Boolean); return parts.length ? parts : [text(el)]; });
+  // No recipe markup at all: the lists between an "Ingredients" heading and a "Method" one after it, then the list or paragraphs under "Method"
+  if (!ingredients.length && !steps.length && doc.body) {
+    const heading = (re, from) => [...doc.body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,strong,b,span,div,dt,th,summary,button')].find(e => (!from || from.compareDocumentPosition(e) & 4) && !(from && from.contains(e)) && e.children.length <= 1 && text(e).length < 40 && re.test(text(e)));
+    const under = (h, until) => {
+      const lis = [], ps = [], w = doc.createTreeWalker(doc.body, 1); w.currentNode = h;
+      while (w.nextNode() && lis.length + ps.length < 60) {
+        const e = w.currentNode; if (h.contains(e)) continue;
+        if (until ? e === until || until.compareDocumentPosition(e) & 4 : /^(H[1-3]|FOOTER|ASIDE|FORM)$/.test(e.tagName) && (lis.length || ps.length)) break;
+        if (e.tagName === 'LI' && !e.querySelector('li') && text(e)) lis.push(text(e));
+        else if (e.tagName === 'P' && !e.closest('li') && text(e)) ps.push(text(e));
+      }
+      return lis.length ? lis : ps;
+    };
+    const ih = heading(/^(ingredients?|zutaten|ingrédients|ingredientes|ingrediënten|ingredienti|ingredienser|składniki|hozzávalók)\s*:?(\s+(for|für|pour|per|voor|til)\b.*)?$/i);
+    const mh = ih && heading(/^(method|instructions|directions|preparation|steps|how to make it|zubereitung|préparation|preparación|modo de preparo|bereiding(swijze)?|preparazione|procedimento|fremgangsmåde|fremgangsmåte|tilberedning|przygotowanie|elkészítés)\s*:?$/i, ih);
+    if (!mh) return null;
+    ingredients.push(...under(ih, mh)); steps = under(mh);
+    if (!ingredients.some(i => /\d/.test(i)) || !steps.length) return null; // an amount somewhere, and steps
+  }
+  const name = val(prop('name')) || text(doc.querySelector('.wprm-recipe-name, .tasty-recipes-title, .mv-create-title, h1') || {}) || val(doc.querySelector('meta[property="og:title"]'));
   if (!ingredients.length && !steps.length) return null;
-  return { name, recipeIngredient: ingredients, recipeInstructions: steps, recipeYield: val(prop('recipeYield')), totalTime: val(prop('totalTime')), prepTime: val(prop('prepTime')), cookTime: val(prop('cookTime')), recipeCuisine: val(prop('recipeCuisine')) };
+  return { name, recipeIngredient: once(ingredients), recipeInstructions: once(steps), recipeYield: val(prop('recipeYield')), totalTime: val(prop('totalTime')), prepTime: val(prop('prepTime')), cookTime: val(prop('cookTime')), recipeCuisine: val(prop('recipeCuisine')) };
 }
 // Steps from recipeInstructions (text, a list, HowToStep, or HowToSection with its name on the section's first step)
+const _stepKey = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 function ldSteps(x, out = []) {
   if (!x) return out;
   if (typeof x === 'string' || typeof x === 'number') {
-    pageText(x).replace(/([a-z)])\.([A-Z][a-z])/g, '$1.\n$2').split('\n').forEach(l => { l = l.replace(/^(step\s*)?\d+\s*[.):]\s+(?=\D)/i, '').trim(); if (l) out.push(l); });
+    // A raw line break inside a sentence ("gas mark 3\r\nand grease") is a space; <br> and </p> still end a line.
+    // Steps run together are split: "the pan.Add", "in the pan.Öl", "salt.2. Bring", "dough: 1. In a pan"
+    pageText(String(x).replace(/([^\s.!?:;>])[ \t]*\r?\n\s*(?=\p{Ll})/gu, '$1 ')).replace(/([\p{Ll})])\.(\p{Lu}\p{Ll})/gu, '$1.\n$2').replace(/([.!?:])\s*(\d{1,2}[.)]\s*\p{Lu})/gu, '$1\n$2').split('\n').forEach(l => {
+      if (/^((step|stap|schritt|[ée]tape|paso|passo)\s*)?\d{1,2}\s*[.):]?$/i.test(l)) return; // a "Step 2" line on its own
+      l = l.replace(/^(?:(?:[Ss]tep|[Ss]tap|[Ss]chritt|[ÉéEe]tape|[Pp]aso|[Pp]asso)\s*)?\d{1,2}\s*(?:[.):]\s+(?=\D)|[.)](?=\p{Lu})|[-–]\s+(?=\D))/u, '').trim(); // "1. ", "2.Cream", "1- "
+      if (l) out.push(l);
+    });
     return out;
   }
   if (Array.isArray(x)) { x.forEach(i => ldSteps(i, out)); return out; }
   if (typeof x !== 'object') return out;
-  const items = x.itemListElement || x.steps || x.step;
+  const items = x.itemListElement || x.ItemListElement || x.steps || x.step;
   if (items) {
     const at = out.length; ldSteps(items, out);
-    const name = pageText(x.name || '').replace(/\s*:$/, '');
-    if (name && out.length > at && name.length < 80 && !/^(instructions|directions|method|steps|preparation)$/i.test(name)) out[at] = name + ': ' + out[at];
+    const name = pageText(x.name || x.Name || '').replace(/\s*:$/, '');
+    if (name && out.length > at && name.length < 80 && !/^(instructions|directions|method|steps|preparation)$/i.test(name) && !_stepKey(out[at]).startsWith(_stepKey(name))) out[at] = name + ': ' + out[at];
     return out;
   }
-  return ldSteps(x.text || x.name || x.description || '', out);
+  // A step whose name holds its first words ("Add" + "the garlic and cook...", "Place flour in a bowl" + ". Cut the butter...")
+  const text = pageText([].concat(x.text || x.Text || []).join(', ')), name = pageText(x.name || x.Name || ''); // a text split at its commas into a list
+  if (text && name && /^[\p{Ll},.;:]/u.test(text) && !_stepKey(text).includes(_stepKey(name))) return ldSteps(name + (/^[,.;:]/.test(text) ? '' : ' ') + text, out);
+  return ldSteps(text || name || x.description || '', out);
 }
 // Ingredient lines: "1 (14 oz) can tomatoes", "2 to 3 cloves garlic", "200 g flour", "½ cup milk", "1 cup / 235 g oil"
-const _QN = String.raw`(?:\d+\s*[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘]|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘]|\d+\s+\d+\s*/\s*\d+|\d+\s*/\s*\d+|\d+(?:[.,]\d+)?)`;
-const _QSIZE = String.raw`(?:(?:extra[- ])?large|medium|small|heaping|heaped|level|scant|generous|whole|big)(?:-sized)?`;
-const _QUNIT = String.raw`(?:cups?|c\.|tablespoons?|tbsps?|tbls?|tbs|teaspoons?|tsps?|fl\.?\s*oz|fluid\s+ounces?|ounces?|oz|pounds?|lbs?|kilograms?|kgs?|grams?|gr|g|milligrams?|mg|millilit(?:er|re)s?|ml|centilit(?:er|re)s?|cl|decilit(?:er|re)s?|dl|lit(?:er|re)s?|l|pints?|pt|quarts?|qts?|qt|gallons?|gal|cans?|tins?|jars?|bottles?|packages?|pkgs?|pkg|packets?|pouch(?:es)?|box(?:es)?|bags?|cartons?|containers?|envelopes?|sticks?|cloves?|bunch(?:es)?|heads?|stalks?|sprigs?|slices?|pieces?|pinch(?:es)?|dash(?:es)?|handfuls?|sheets?|fillets?|scoops?|drops?|cubes?|ears?|knobs?|chunks?|leaves|leaf)`;
+const _QN = String.raw`(?:\d+\s+and\s+(?:\d+\s*/\s*\d+|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘])|\d+\s*[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘]|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘]|\d+\s+\d+\s*/\s*\d+|\d+\s*/\s*\d+|\d+(?:[.,]\d+)?)`;
+const _QSZ = String.raw`(?:(?:extra[- ])?large|medium|small|heaping|heaped|level|scant|generous|whole|big)(?:[- ]sized)?`;
+const _QSIZE = String.raw`${_QSZ}(?:(?:-to-|-|\s+(?:to|or)\s+)${_QSZ})?`;
+const _QUNIT = String.raw`(?:cups?|c\.|tablespoons?|tbsps?|tbls?|tbs|teaspoons?|tsps?|fl\.?\s*oz|fluid\s+ounces?|ounces?|oz|pounds?|lbs?|kilograms?|kgs?|grams?|gr|g|milligrams?|mg|millilit(?:er|re)s?|ml|centilit(?:er|re)s?|cl|decilit(?:er|re)s?|dl|lit(?:er|re)s?|l|pints?|pt|quarts?|qts?|qt|gallons?|gal|cans?|tins?|jars?|bottles?|packages?|pkgs?|pkg|packets?|pouch(?:es)?|box(?:es)?|bags?|cartons?|containers?|envelopes?|sticks?|cloves?|bunch(?:es)?|heads?|stalks?|sprigs?|slices?|pieces?|pinch(?:es)?|dash(?:es)?|handfuls?|sheets?|fillets?|scoops?|drops?|cubes?|ears?|knobs?|chunks?|leaves|leaf|c(?=[\s(])|tb|gms?|pcs?|packs?|pkts?|sachets?|punnets?|rashers?|units?(?=[\s(]))`;
 // A container after a weight or volume ("2 x 400g tins", "1 14-ounce can"); a size in inches before a piece ("1-inch piece")
 const _QPACK = String.raw`(?:cans?|tins?|jars?|packages?|pkgs?|packets?|bags?|box(?:es)?|cartons?|bottles?|containers?|pouch(?:es)?|envelopes?|sticks?|blocks?)`;
 const _QINCH = String.raw`(?:-?\s*(?:inch(?:es)?|in\.)|["″]|\s*cm)\s*(?=(?:piece|knob|chunk|stick|slice|length|round|square|cube)s?\b)`;
-const _ING_HEAD = new RegExp(String.raw`^(?:about|approx\.?|approximately|~)?\s*${_QN}(?:\s*(?:-|–|—|to|or)\s*${_QN})?(?:\s*[x×]\s*${_QN})?(?:\s*\([^)]*\))?(?:${_QINCH})?(?:\s*${_QSIZE})?(?:(?:\s*|-)${_QUNIT}(?![a-z])\.?(?:(?:\s*|-)${_QPACK}(?![a-z])\.?)?)?`, 'i');
-const _ING_ALT = new RegExp(String.raw`^\s*/\s*(${_QN}\s*${_QUNIT}(?![a-z])\.?)`, 'i');
+const _ING_HEAD = new RegExp(String.raw`^(?:about|approx\.?|approximately|~)?\s*${_QN}(?:\s*(?:-|–|—|to|or)\s*${_QN})?(?:\s*[x×]\s*${_QN})?(?:\s*\([^)]*\))?(?:${_QINCH})?(?:\s*${_QSIZE})?(?:(?:\s*|-)${_QUNIT}(?![a-z])\.?(?:\(e?s\))?(?:(?:\s*|-)${_QPACK}(?![a-z])\.?)?)?`, 'i');
+const _ING_ALT = new RegExp(String.raw`^\s*/\s*(${_QN}(?:\s*[-–]\s*${_QN})?\s*${_QUNIT}(?![a-z])\.?)`, 'i');
 const _ING_PLUS = new RegExp(String.raw`^\s*(?:\+|plus)\s*(${_QN}\s*(?:${_QUNIT}(?![a-z])\.?)?)`, 'i');
 // A group heading inside the list ("For the sauce:", "TOPPING") rather than an ingredient
 function isIngredientHeading(l) {
   if (/\d/.test(l)) return false;
-  return /:\s*$/.test(l) || (/^for (the )?[a-z]/i.test(l) && l.split(/\s+/).length <= 6) || (/^[A-Z][A-Z &'-]{2,29}$/.test(l) && !/[a-z]/.test(l));
+  return /:\s*$/.test(l) || (/^for (the )?[a-z]/i.test(l) && !/:\s*\S/.test(l) && l.split(/\s+/).length <= 6) || (/^[A-Z][A-Z &'-]{2,29}$/.test(l) && !/[a-z]/.test(l));
 }
 function parseIngredientLine(line) {
-  const l = pageText(line).replace(/\n/g, ' ').replace(/^[-•*·▢□☐]\s*/, '').trim();
+  // WP Recipe Maker brackets notes that already have brackets: "((optional))", "(, minced)"
+  const l = pageText(line).replace(/\n/g, ' ').replace(/^(?:[-•*·▢□☐]|#+(?=\s))\s*/, '').replace(/\(\s*[,;]\s*/g, '(').replace(/\(\s*\(([^()]*)\)\s*\)/g, '($1)').trim();
   if (!l || isIngredientHeading(l)) return null;
   const m = l.match(_ING_HEAD);
-  let rest = m ? l.slice(m[0].length) : '';
+  let rest = m ? l.slice(m[0].length).replace(/^\s*[-–—]\s+(?!(?:to|or)\b)/i, ' ') : '';
+  let x = m && !/\p{L}/u.test(rest) && m[0].match(/\s((?:whole\s+)?cloves?)\s*$/i);
+  if (x) return { name: x[1], quantity: m[0].slice(0, x.index).trim() };
   // No amount ("Salt to taste"), or the number is a size ('9" pie crust', "10-inch tortillas"): the whole line is the name
-  if (!m || !/[a-z]/i.test(rest) || /^\s*(["″'’]|-?\s*inch(es)?\b|-)/i.test(rest)) return { name: l, quantity: '' };
+  if (!m || !/\p{L}/u.test(rest) || /^\s*(["″'’]|-?\s*inch(es)?\b|-)/i.test(rest)) return { name: l, quantity: '' };
   let quantity = m[0].trim(); const notes = [];
-  for (let x; ;) {
+  for (; ;) {
     if ((x = rest.match(/^\s*\(([^)]*)\)/))) notes.push(x[1].trim());       // "(240 ml)", "(divided)": kept, after the name
     else if ((x = rest.match(_ING_ALT))) notes.push(x[1].trim());           // "/ 235 g": the same amount in other units
     else if ((x = rest.match(_ING_PLUS))) quantity += ' + ' + x[1].trim();  // "+ 1 tsp": part of the amount
@@ -3538,27 +3588,37 @@ function parseIngredientLine(line) {
   const name = rest.replace(/^\s*of\s+/i, '').replace(/^[,.;:\s-]+/, '').trim();
   if (!name) return { name: l, quantity: '' };
   // "8-ounce" reads as "8 ounce"; a decimal comma ("0,5") as a point
-  quantity = quantity.replace(/(\d)-(?=[a-z])/gi, '$1 ').replace(/(\d),(\d{1,2})(?!\d)/g, '$1.$2').replace(/\s+/g, ' ');
+  quantity = quantity.replace(/(\d)\s+and\s+(?=[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘])/gi, '$1 ').replace(/(\d)-(?=[a-z])/gi, '$1 ').replace(/(\d),(\d{1,2})(?!\d)/g, '$1.$2').replace(/\s+/g, ' ');
+  if (quantity === '0') quantity = '';
   return { name: notes.filter(Boolean).length ? name + ' (' + notes.filter(Boolean).join('; ') + ')' : name, quantity };
 }
 // ISO 8601 durations ("PT1H30M") in minutes
 function isoMinutes(d) {
-  d = String(Array.isArray(d) ? d[0] || '' : d || '').trim();
-  const m = d.match(/^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i);
-  if (m) return Math.round((+m[1] || 0) * 1440 + (+m[2] || 0) * 60 + (+m[3] || 0) + (+m[4] || 0) / 60);
-  // Plain text ("30 minutes", "1 hr 20 min")
-  const h = d.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b/i), mi = d.match(/(\d+)\s*(?:minutes?|mins?|m)\b/i);
+  d = Array.isArray(d) ? d[0] : d;
+  if (d && typeof d === 'object') d = d['@value'] || d.value || ''; // {"@type":"Duration","@value":"PT1H"}
+  d = String(d || '').trim().slice(0, 100);
+  // ISO 8601, also as pages write it: "PT1H30M", "P0DT1H10M0S", "PTH30MS", "P2H30M", "PT0D4H45M"; "PT-476070H19M32S" is unknown
+  if (/^P[\d.DTHMS]*$/i.test(d)) { let t = 0; d.replace(/(\d+(?:\.\d+)?)([DHMS])/gi, (m, n, u) => { t += n * { d: 1440, h: 60, m: 1, s: 1 / 60 }[u.toLowerCase()]; }); return Math.round(t); }
+  if (/^P.*-/i.test(d)) return 0;
+  // Plain text ("30 minutes", "1 hr 20 min", "35 minuti", "1 Std. 10 Min.")
+  const h = d.match(/(\d+(?:\.\d+)?)\s*(?:h|std|stund|uur|ora|ore|tim)/i), mi = d.match(/(\d+)\s*(?:min|m\b)/i);
   return h || mi ? Math.round((h ? +h[1] * 60 : 0) + (mi ? +mi[1] : 0)) : 0;
 }
+// An amount alone on its line ("2\nbay leaf" in one ingredient) belongs to the next line
+const joinAmountLines = ls => ls.reduce((a, l) => { const p = a.length - 1, m = p >= 0 && a[p].match(_ING_HEAD); if (m && !/\p{L}/u.test(a[p].slice(m[0].length))) a[p] += ' ' + l; else a.push(l); return a; }, []);
 // Everything the recipe form needs from a page's Recipe
 function recipeFromLd(r) {
-  const lines = [].concat(r.recipeIngredient || r.ingredients || []).flatMap(i => typeof i === 'string' ? pageText(i).split('\n') : i && (i.text || i.name) ? [String(i.text || i.name)] : []);
+  // Ingredient groups may come as lists of lists
+  const lines = [].concat(r.recipeIngredient || r.ingredients || []).flat(3).flatMap(i => typeof i === 'string' ? joinAmountLines(pageText(i).split('\n')) : i && (i.text || i.name) ? [String(i.text || i.name)] : []);
   const ingredients = lines.map(parseIngredientLine).filter(Boolean).map(i => ({ ...i, category: guessCategory(i.name) }));
-  const steps = ldSteps(r.recipeInstructions);
-  const yields = [].concat(r.recipeYield || []).map(y => pageText(y));
-  const serving = yields.find(y => /^\d+$/.test(y) || /serv|people|person|portion/i.test(y))
-    || yields.find(y => /^\d+\b/.test(y) && !/cookie|muffin|cupcake|bar|square|slice|piece|loa(f|ves)|cup|dozen|roll|bun|biscuit|scone|ball|truffle|pancake|waffle|cake|pie|tart|jar|quart|pint|lit(er|re)|gallon|ounce|oz|pound|lb|gram|\bg\b|ml|inch|tortilla|taco|sandwich|burger|patt(y|ies)|skewer|wing|dumpling|crepe|bite|pop|cone|glass|drink|batch|serving size/i.test(y));
-  const servings = serving ? parseInt((serving.match(/\d+/) || [])[0], 10) || 0 : 0;
+  // A heading on its own ("Butter Block:") leads the step after it, as a section name does
+  const steps = ldSteps(r.recipeInstructions).reduce((a, s) => { const h = a[a.length - 1]; if (h && h.length < 60 && /:$/.test(h) && !/[.!?]/.test(h)) a[a.length - 1] = h + ' ' + s; else a.push(s); return a; }, []);
+  const yields = [].concat(r.recipeYield || r.yield || []).map(y => pageText(y && typeof y === 'object' ? y.value || y['@value'] || '' : y).slice(0, 200));
+  // Servings: a yield that says so, or a bare number when no other yield says what it counts (["39", "39 cookies"] is cookies)
+  const serving = yields.find(y => /serv|people|person|portion/i.test(y)) || (yields.length && yields.every(y => /^\d+$/.test(y)) ? yields[0] : '')
+    || yields.find(y => /^\d+\b/.test(y) && !/^\d+$/.test(y) && !/cookie|muffin|cupcake|bar|square|slice|piece|loa(f|ves)|cup|dozen|roll|bun|biscuit|scone|ball|truffle|pancake|waffle|cake|pie|tart|jar|quart|pint|lit(er|re)|gallon|ounce|oz|pound|lb|gram|\bg\b|ml|inch|tortilla|taco|sandwich|burger|patt(y|ies)|skewer|wing|dumpling|crepe|bite|pop|cone|glass|drink|batch|serving size/i.test(y));
+  // The number that goes with "servings" ("24 cookies (12 servings)" is 12; "Serves 4-6" is 4)
+  const servings = serving ? parseInt((serving.match(/(\d+)(?:\s*\S{1,3}\s*\d+)?\s*(?:serv|people|person|portion)/i) || serving.match(/(?:serves|servings?|feeds)\s*:?\s*(\d+)/i) || serving.match(/(\d+)/) || [])[1], 10) || 0 : 0;
   const cookMinutes = isoMinutes(r.totalTime) || (isoMinutes(r.prepTime) + isoMinutes(r.cookTime));
   const cuisines = [].concat(r.recipeCuisine || []).flatMap(c => pageText(c).split(/\s*[,/|]\s*/)).filter(Boolean);
   return { name: pageText(r.name).replace(/\n/g, ' ') || 'Imported Recipe', ingredients, notes: steps.join('\n'), servings: servings > 0 && servings < 100 ? servings : 0, cookMinutes: cookMinutes > 0 && cookMinutes < 10000 ? cookMinutes : 0, cuisines };
@@ -3566,7 +3626,7 @@ function recipeFromLd(r) {
 // The recipe on a fetched page, or null: JSON-LD first; the page's markup fills what it lacks, or stands in for it
 function recipeFromPage(html) {
   let ld = findLdRecipe(html);
-  const ingr = o => [].concat(o.recipeIngredient || o.ingredients || []).filter(Boolean), hasSteps = o => ldSteps(o.recipeInstructions).length > 0;
+  const ingr = o => [].concat(o.recipeIngredient || o.ingredients || []).flat(3).filter(Boolean), hasSteps = o => ldSteps(o.recipeInstructions).length > 0;
   const mk = !ld || !ingr(ld).length || !hasSteps(ld) ? recipeFromMarkup(html) : null;
   if (mk) ld = ld ? { ...mk, ...ld, recipeIngredient: ingr(ld).length ? ingr(ld) : mk.recipeIngredient, recipeInstructions: hasSteps(ld) ? ld.recipeInstructions : mk.recipeInstructions } : mk;
   return ld ? recipeFromLd(ld) : null;
@@ -3601,7 +3661,7 @@ async function importFromUrl() {
     document.getElementById('ingredientRows').innerHTML = '';
     r.ingredients.forEach(i => addIngredientRow(i.name, i.quantity, i.category));
     if (!r.ingredients.length) addIngredientRow();
-    toast(`Imported "${r.name}" with ${r.ingredients.length} ingredients. Check it over, then Save.`);
+    toast(r.ingredients.length ? `Imported "${r.name}" with ${r.ingredients.length} ingredients. Check it over, then Save.` : `Imported "${r.name}", but its ingredients weren't found. Add them, then Save.`);
   }catch(err){setImportStatus('Error: '+err.message,'error');}
   document.getElementById('importBtn').disabled=false;
 }
@@ -4179,27 +4239,32 @@ function updateGroceryRangeInfo() {
 }
 
 // --- Quantity parsing (shared by grocery merging and serving scaling) ---
+// "1-1/2 cups", "1-½ cups", "1 and 1/2 cups": 1½, not a range
+const _MIXED = /^(\d+)(?:\s*-\s*|\s+and\s+)(?=\d\s*\/\s*\d|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/i;
 const _UNI_FRAC = { '¼': '1/4', '½': '1/2', '¾': '3/4', '⅓': '1/3', '⅔': '2/3', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8', '⅙': '1/6', '⅚': '5/6', '⅕': '1/5' };
+// "1-2 tbsp", "2 to 3 cloves": a range, not one amount (scaleQty scales both ends itself)
+const _qtyOk = (num, unit) => num && !/^(?:[-–—]\s*|(?:to|or)\s+)\d/i.test(unit) ? { num, unit } : null;
 function parseQty(q) {
   if (!q) return null;
-  q = String(q).trim().replace(/\u2044/g, '/').replace(/[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕]/g, c => ' ' + _UNI_FRAC[c]).replace(/\s+/g, ' ').trim();
+  q = String(q).trim().replace(/\u2044/g, '/').replace(_MIXED, '$1 ').replace(/[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕]/g, c => ' ' + _UNI_FRAC[c]).replace(/\s+/g, ' ').trim();
   // "1 1/2 cups" or "1/2 tsp"
   let m = q.match(/^(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)\s*(.*)$/);
   if (m && parseInt(m[3], 10)) {
     const num = (m[1] ? parseInt(m[1], 10) : 0) + parseInt(m[2], 10) / parseInt(m[3], 10);
-    return num ? { num, unit: (m[4] || '').trim() } : null;
+    return _qtyOk(num, (m[4] || '').trim());
   }
   // "2 cups", "1.5 lb", "3"
   m = q.match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
   if (!m) return null;
   const num = parseFloat(m[1]);
-  return num ? { num, unit: (m[2] || '').trim() } : null;
+  return _qtyOk(num, (m[2] || '').trim());
 }
 function fmtQtyNum(n) {
   const whole = Math.floor(n + 1e-9), frac = n - whole;
-  const F = [[0, ''], [0.125, '⅛'], [1 / 6, '⅙'], [0.25, '¼'], [1 / 3, '⅓'], [0.375, '⅜'], [0.5, '½'], [0.625, '⅝'], [2 / 3, '⅔'], [0.75, '¾'], [5 / 6, '⅚'], [0.875, '⅞']];
+  // Eighths and sixths only when the number is (almost) exactly one, so 2.4 kg stays 2.4 rather than 2⅜
+  const F = [[0, ''], [0.125, '⅛', 0.01], [1 / 6, '⅙', 0.01], [0.25, '¼'], [1 / 3, '⅓'], [0.375, '⅜', 0.01], [0.5, '½'], [0.625, '⅝', 0.01], [2 / 3, '⅔'], [0.75, '¾'], [5 / 6, '⅚', 0.01], [0.875, '⅞', 0.01]];
   let best = null, bestD = 0.05;
-  F.forEach(([v, s]) => { const d = Math.abs(frac - v); if (d < bestD) { bestD = d; best = s; } });
+  F.forEach(([v, s, tol]) => { const d = Math.abs(frac - v); if (d < bestD && d < (tol || 1)) { bestD = d; best = s; } });
   if (best === null) return String(Math.round(n * 100) / 100);
   if (!whole && !best) return '0';
   return (whole || !best ? whole : '') + best;
@@ -4213,43 +4278,57 @@ function normUnit(u) {
 // Scale "1 1/2 cups" by 2 → "3 cups"; unparseable quantities get a ×2 marker
 function scaleQty(q, factor) {
   if (!q || factor === 1) return q || '';
-  q = String(q);
+  const mark = String(q) + ' ×' + fmtQtyNum(factor);
+  if (String(q).length > 80) return mark; // too long to be one amount
+  q = String(q).replace(_MIXED, '$1 ');
   // "about 2 cups": the word stays; "2 to 3 cloves", "1-2 tbsp": both ends scale; "1 tbsp + 1 tsp": each part;
   // "2 x 400g tins": the count scales, not the tin
-  const pre = q.match(/^(about|approx\.?|approximately|~)\s*/i);
+  const pre = q.match(/^(about|approx(?:imately|\.)?|~)\s*/i);
   if (pre) return pre[0] + scaleQty(q.slice(pre[0].length), factor);
-  const range = q.match(/^([\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕/. ]+?)\s*(-|–|—|\bto\b|\bor\b)\s*(\d.*)$/);
+  const range = q.match(/^([\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕/. ]+?)\s*(-|–|—|\bto\b|\bor\b)\s*([\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕].*)$/);
   if (range && parseQty(range[1]) && !parseQty(range[1]).unit && parseQty(range[3])) return scaleQty(range[1].trim(), factor) + (/^[a-z]/i.test(range[2]) ? ' ' + range[2] + ' ' : range[2]) + scaleQty(range[3], factor);
   const plus = q.split(/\s*\+\s*|\s+plus\s+/i);
   if (plus.length > 1 && plus.every(x => parseQty(x))) return plus.map(x => scaleQty(x, factor)).join(' + ');
-  const times = q.match(/^(\d+(?:\.\d+)?)\s*([x×])\s*(.+)$/);
+  const times = q.match(/^(\d+(?:\.\d+)?)\s*([x×])\s*(\d.*)$/); // not "1 xl egg"
   if (times) return fmtQtyNum(+times[1] * factor) + ' ' + times[2] + ' ' + times[3];
   const p = parseQty(q);
-  if (!p) return q + ' ×' + fmtQtyNum(factor);
-  let unit = p.unit;
-  const scaled = p.num * factor;
-  // Fix plurals: "1 cup" ×2 → "2 cups", "2 cups" ×0.5 → "1 cup", "2 bunches" ×0.5 → "1 bunch"
-  if (/^[a-z]+s$/i.test(unit) && scaled <= 1) unit = /(oes|ches|shes|xes|sses)$/i.test(unit) ? unit.slice(0, -2) : unit.replace(/s$/i, '');
-  else if (/^(cup|clove|can|tin|jar|slice|piece|egg|onion|carrot|lime|lemon|tablespoon|teaspoon|pound|ounce|stick|stalk|sprig|head|fillet|sheet|bag|bottle|package|packet|container|carton|handful|scoop|cube|knob|chunk|pint|quart|gallon|liter|litre)$/i.test(unit) && scaled > 1) unit += 's';
-  else if (/^(bunch|pinch|dash|box|pouch)$/i.test(unit) && scaled > 1) unit += 'es';
-  return fmtQtyNum(scaled) + (unit ? ' ' + unit : '');
+  if (!p) return mark;
+  let scaled = p.num * factor;
+  // Grams and millilitres don't need fractions: "115 g" × ½ is "58 g"
+  if (scaled >= 10 && /^(g|gr|grams?|ml|millilit(er|re)s?)\.?$/i.test(p.unit)) scaled = Math.round(scaled);
+  const unit = pluralUnit(p.unit, scaled);
+  return fmtQtyNum(scaled) + (unit ? (/^-/.test(unit) ? '' : ' ') + unit : ''); // "3-inch knob"
 }
-// Combine ["1 lb","1 lb","2 cups"] → summed when units match, joined otherwise
+// Plurals: "1 cup" ×2 → "2 cups", "2 cups" ×0.5 → "1 cup", "2 bunches" ×0.5 → "1 bunch"
+function pluralUnit(unit, n) {
+  if (/^[a-z]+s$/i.test(unit) && n <= 1) return /(oes|ches|shes|xes|sses)$/i.test(unit) ? unit.slice(0, -2) : unit.replace(/s$/i, '');
+  if (/^(cup|clove|can|tin|jar|slice|piece|egg|onion|carrot|lime|lemon|tablespoon|teaspoon|pound|ounce|stick|stalk|sprig|head|fillet|sheet|bag|bottle|package|packet|container|carton|handful|scoop|cube|knob|chunk|pint|quart|gallon|liter|litre)$/i.test(unit) && n > 1) return unit + 's';
+  if (/^(bunch|pinch|dash|box|pouch)$/i.test(unit) && n > 1) return unit + 'es';
+  return unit;
+}
+// Combine ["1 lb","1 lb","2 cups"] → "2 lb + 2 cups": amounts in the same unit add up, the rest are listed
 function combineQuantities(qs) {
   if (!qs || !qs.length) return '';
   if (qs.length === 1) return qs[0];
-  const parsed = qs.map(parseQty);
+  // One amount n times (a recipe planned twice): scaled, so "2 to 3 cloves" and "1 tbsp + 1 tsp" stay right
+  if (qs.every(q => q === qs[0])) { const s = scaleQty(qs[0], qs.length); if (s !== qs[0] + ' ×' + fmtQtyNum(qs.length)) return s; }
+  // A range (parseQty refuses one), a "+" amount or "2 x 400g" isn't one number: listed, not added
+  const parsed = qs.map(q => /\+|\bplus\b/i.test(q) || /^[\d.\s]+[x×]\s*\d/i.test(q) ? null : parseQty(q));
   if (parsed.every(Boolean)) {
     const u0 = normUnit(parsed[0].unit);
     if (parsed.every(p => normUnit(p.unit) === u0)) {
       const total = parsed.reduce((s, p) => s + p.num, 0);
       // Prefer an already-plural unit spelling when the total warrants it
       let unit = parsed[0].unit;
-      if (total > 1) { const plural = parsed.map((p, i) => qs[i]).map(q => (parseQty(q) || {}).unit).find(u => /s$/i.test(u || '')); if (plural) unit = plural; }
+      if (total > 1) { const plural = parsed.map(p => p.unit).find(u => /s$/i.test(u || '')); unit = plural || pluralUnit(unit, total); }
       else if (/^[a-z]+s$/i.test(unit)) unit = unit.replace(/s$/i, '');
       return fmtQtyNum(total) + (unit ? ' ' + unit : '');
     }
   }
+  // Mixed units: each unit's amounts add up ("1 cup", "2 tbsp", "1 cup" → "2 cups + 2 tbsp")
+  const groups = [];
+  qs.forEach((q, i) => { const u = parsed[i] ? normUnit(parsed[i].unit) : null, g = u !== null && groups.find(g => g.u === u); if (g) g.qs.push(q); else groups.push({ u, qs: [q] }); });
+  if (groups.length < qs.length) return groups.map(g => combineQuantities(g.qs)).join(' + ');
   return qs.join(' + ');
 }
 
@@ -5233,6 +5312,7 @@ function recommendedStart(cookMin) {
   return { start: new Date(dinner.getTime() - cookMin * 60000), dinner };
 }
 function fmtTime(d) { return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); }
+function fmtMins(m) { return m < 90 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : ''); }
 
 function fmBackground(h) {
   if (h >= 5 && h < 11) return 'radial-gradient(120% 80% at 82% -10%, #fde7cf 0%, #faf3e6 52%, #f5e8d4 100%)';
@@ -5391,11 +5471,11 @@ function renderFridgeMode() {
       const rec = recommendedStart(cookMin);
       const now = new Date();
       if (now < rec.start) metaLine = `Start by <strong>${fmtTime(rec.start)}</strong> to eat at ${fmtTime(rec.dinner)}`;
-      else if (now < rec.dinner) metaLine = `Start soon to eat by ${fmtTime(rec.dinner)}`;
+      else if (now < rec.dinner) metaLine = cookMin <= 180 ? `Start soon to eat by ${fmtTime(rec.dinner)}` : `Takes ${fmtMins(cookMin)} in all`;
     }
     const subBits = [];
     if (tonight && tonight.cuisine) subBits.push(esc(tonight.cuisine));
-    if (cookMin) subBits.push('⏱ ' + cookMin + ' min');
+    if (cookMin) subBits.push('⏱ ' + fmtMins(cookMin));
     dinnerMain = tonight
       ? `<div class="fm-dish">${esc(tonight.name)}</div>
          ${subBits.length ? '<div class="fm-dish-sub">' + subBits.join(' · ') + '</div>' : ''}
@@ -5473,7 +5553,7 @@ function openFridgeDay(k, refresh) {
   let head, cols = '', action = '<span class="fmr-spacer"></span>';
   if (dn.kind === 'cook') {
     const r = dn.recipe, mins = estimateCookMinutes(r), url = safeUrl(r.url);
-    const meta = [r.cuisine ? esc(r.cuisine) : '', mins ? '⏱ ' + mins + ' min' : '', r.servings ? 'Serves ' + esc(String(r.servings)) : ''].filter(Boolean).join(' · ');
+    const meta = [r.cuisine ? esc(r.cuisine) : '', mins ? '⏱ ' + fmtMins(mins) : '', r.servings ? 'Serves ' + esc(String(r.servings)) : ''].filter(Boolean).join(' · ');
     const ingr = (r.ingredients || []).filter(i => i && i.name)
       .map(i => `<li>${i.quantity ? '<strong>' + esc(i.quantity) + '</strong> ' : ''}${esc(i.name)}</li>`).join('');
     const steps = (r.notes || '').trim() ? parseCookSteps(r) : [];
