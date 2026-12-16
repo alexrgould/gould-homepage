@@ -35,7 +35,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 
 ### Kitchen Display
 - **Its own page** — `kitchen.html` is just the display, for a wall or counter iPad. Open it, then Share → Add to Home Screen and it launches straight to the display
-- **Shows** the clock, weather, tonight's dinner with a "start by" time, today's calendar, the next four dinners, grocery quick-add, the week ahead from Google Calendar, and a daily fact for the kids, all on one screen (on a busy day the fact steps aside so Today can show more events)
+- **Shows** the clock, weather, tonight's dinner with a "start by" time, today's calendar, the next four dinners, grocery quick-add, the week ahead from Google Calendar, and a daily fact for the kids, all on one screen (on a busy day, if the screen is still full, the fact steps aside so Today can show more events)
 - **Tap any dinner** (or Recipe on tonight's) to see its ingredients and steps, with a Start cooking button, so you can cook a meal ahead of time; DoorDash and eating-out nights show the order
 - **Stays current** — changes from other devices appear right away, calendar events refresh every 5 minutes, and the screen stays awake after the iPad wakes
 - **Fits both ways** — sideways fits on one screen; upright stacks and scrolls

@@ -54,6 +54,8 @@ function initFirebase() {
 const CATEGORIES = ['Produce','Meat & Seafood','Dairy','Bakery','Pantry','Frozen','Beverages','Other'];
 const DEFAULT_CUISINES = ['American','Mexican','Italian','Asian','Mediterranean','Indian','Southern','Comfort Food','Salads & Light','Other'];
 function getCuisines() { return (data.cuisines && data.cuisines.length) ? data.cuisines : DEFAULT_CUISINES; }
+// A night out's restaurant, '' when none was picked (a name of only spaces counts as none)
+const ddRest = o => (o && o.restaurant || '').trim();
 function ensureDD() { if(!data.doordash) data.doordash={}; if(!data.doordash.orders) data.doordash.orders=[]; if(!data.doordash.restaurants) data.doordash.restaurants=[]; if(!data.doordash.monthlyBudget&&data.doordash.monthlyBudget!==0) data.doordash.monthlyBudget=150; if(!data.doordash.monthlyTarget&&data.doordash.monthlyTarget!==0) data.doordash.monthlyTarget=4; return data.doordash; }
 function emptyData() { return { recipes: [], mealPlan: {}, staples: [], checkedItems: {}, children: [], cuisines: [...DEFAULT_CUISINES], usageHistory: [], doordash: { orders: [], monthlyBudget: 150, monthlyTarget: 4 }, consequences: [], groceryExtras: [], blogs: [], factHistory: [], settings: {} }; }
 // kitchen.html sets window.KITCHEN_PAGE before loading this file
@@ -1241,7 +1243,7 @@ function renderDoorDashTracker() {
   const dd = data.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
   const now = new Date();
   const monthKey = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0');
-  const monthOrders = dd.orders.filter(o => o.date && o.date.startsWith(monthKey) && o.restaurant);
+  const monthOrders = dd.orders.filter(o => o.date && o.date.startsWith(monthKey) && ddRest(o));
   const totalSpent = monthOrders.reduce((s,o) => s + (o.cost||0), 0);
   const orderCount = monthOrders.length;
   const budget = dd.monthlyBudget || 0;
@@ -1532,12 +1534,12 @@ function renderHome() {
   const tonight = todayMeals.length ? data.recipes.find(r => r.id === todayMeals[0].recipeId) : null;
   const card = document.getElementById('homeTonightCard');
   const todayIsEO = todayDD && todayDD.mode === 'eatingout';
-  if (todayIsEO && todayDD.restaurant) {
+  if (todayIsEO && ddRest(todayDD)) {
     card.innerHTML = `<div class="card" onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:var(--purple);text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — Eating Out</div><div class="card-title">🍽️ ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}</div></div>`;
   } else if (todayIsEO) {
     card.innerHTML = `<div class="card" onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:var(--purple);text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — Eating Out</div><div class="card-title">🍽️ Eating out tonight</div><div class="card-sub">Tap to add details</div></div>`;
-  } else if (todayDD && todayDD.restaurant) {
-    card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}${todayDD.cost?' · $'+Number(todayDD.cost).toFixed(2):''}</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash('${esc(todayDD.restaurant).replace(/'/g,"\\'")}')">🛵 Open DoorDash</button></div>`;
+  } else if (ddRest(todayDD)) {
+    card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}${todayDD.cost?' · $'+Number(todayDD.cost).toFixed(2):''}</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash(${jsArg(ddRest(todayDD))})">🛵 Open DoorDash</button></div>`;
   } else if (todayDD) {
     card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 DoorDash night</div><div class="card-sub">Tap to log your order</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash('')">🛵 Open DoorDash</button></div>`;
   } else {
@@ -3642,11 +3644,11 @@ function renderMealPlan() {
       // DoorDash mode — restaurant dropdown + cost/items
       const ddRests = ensureDD().restaurants;
       const filteredRests = selectedCuisine && selectedCuisine !== '★ Standards' ? ddRests.filter(r=>r.cuisine===selectedCuisine) : ddRests;
-      const currentRest = order ? order.restaurant : '';
+      const currentRest = ddRest(order);
 
       if (order && currentRest && !order._editing) {
         html+=`<div class="dd-logged"><span class="dd-restaurant">${esc(currentRest)}</span>${order.items?' · '+esc(order.items):''}${order.cost?' · <span class="dd-cost">$'+Number(order.cost).toFixed(2)+'</span>':''}</div>`;
-        html+=`<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" style="font-size:12px;background:#ff3008;" onclick="openDoorDash('${esc(currentRest).replace(/'/g,"\\'")}')">🛵 Open DoorDash</button><button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button></div>`;
+        html+=`<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" style="font-size:12px;background:#ff3008;" onclick="openDoorDash(${jsArg(currentRest)})">🛵 Open DoorDash</button><button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button></div>`;
       } else {
         // Restaurant picker
         html+=`<select onchange="setDDRestaurant('${dk}',this.value)"><option value="">— pick a restaurant —</option>${filteredRests.map(r=>`<option ${currentRest===r.name?'selected':''}>${esc(r.name)}</option>`).join('')}<option value="__custom__"${!currentRest||filteredRests.some(r=>r.name===currentRest)?'':' selected'}>Other...</option></select>`;
@@ -3659,7 +3661,7 @@ function renderMealPlan() {
       }
     } else {
       // Eating Out mode — restaurant name + optional notes
-      const currentRest = order ? order.restaurant : '';
+      const currentRest = ddRest(order);
       if (order && currentRest && !order._editing) {
         html+=`<div class="dd-logged"><span class="dd-restaurant">${esc(currentRest)}</span>${order.items?' · '+esc(order.items):''}</div>`;
         html+=`<button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button>`;
@@ -4038,14 +4040,14 @@ function renderGrocery() {
   CATEGORIES.forEach(cat => {
     const ci = byCategory[cat]; if (!ci || !ci.length) return;
     ci.sort((a,b) => a.name.localeCompare(b.name));
-    const catDone = ci.filter(i => data.checkedItems[i.name.toLowerCase()]).length;
+    const catDone = ci.filter(i => gChecked(i.name.toLowerCase())).length;
     total += ci.length; done += catDone;
     const allDone = catDone === ci.length;
     html += `<div class="grocery-category ${allDone ? 'collapsed' : ''}"><h3 onclick="this.parentElement.classList.toggle('collapsed')">${cat}<span class="cat-count">${catDone}/${ci.length}</span><span class="cat-chevron">▾</span></h3>`;
     ci.forEach(item => {
       const key = item.name.toLowerCase();
-      const checked = data.checkedItems[key] ? 'checked' : '';
-      html += `<div class="grocery-item ${checked}" data-key="${esc(key)}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}" onclick="toggleCheck(this,'${esc(key)}')"><span class="gcheck"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="item-name">${esc(item.name)}</span><span class="item-qty">${esc(combineQuantities(item.quantities))}</span>${item.isExtra ? `<button onclick="event.stopPropagation();removeGroceryExtra('${esc(key)}')" style="margin-left:auto;background:none;border:none;color:var(--red);font-size:16px;padding:2px 6px;flex-shrink:0;">✕</button>` : ''}</div>`;
+      const checked = gChecked(key) ? 'checked' : '';
+      html += `<div class="grocery-item ${checked}" data-key="${escAttr(key)}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}" onclick="toggleCheck(this,${jsArg(key)})"><span class="gcheck"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="item-name">${esc(item.name)}</span><span class="item-qty">${esc(combineQuantities(item.quantities))}</span>${item.isExtra ? `<button onclick="event.stopPropagation();removeGroceryExtra(${jsArg(key)})" style="margin-left:auto;background:none;border:none;color:var(--red);font-size:16px;padding:2px 6px;flex-shrink:0;">✕</button>` : ''}</div>`;
     });
     html += '</div>';
   });
@@ -4090,11 +4092,14 @@ function celebrateGroceryDone() {
   toast('List complete — nice work! 🎉');
 }
 
+// Ticked on the list: only the list's own keys count, so an item called 'constructor' isn't ticked by Object.prototype
+const gChecked = k => Object.prototype.hasOwnProperty.call(data.checkedItems, k) && !!data.checkedItems[k];
 function toggleCheck(el, key) {
-  data.checkedItems[key] = !data.checkedItems[key];
+  const v = !gChecked(key);
+  Object.defineProperty(data.checkedItems, key, { value: v, writable: true, enumerable: true, configurable: true }); // also for '__proto__'
   // Quick DOM update without full re-render
-  el.classList.toggle('checked', !!data.checkedItems[key]);
-  el.setAttribute('aria-checked', data.checkedItems[key] ? 'true' : 'false');
+  el.classList.toggle('checked', v);
+  el.setAttribute('aria-checked', v ? 'true' : 'false');
   persist();
   const { done, total } = updateGroceryProgress();
   if (total > 0 && done === total && !_groceryCelebrated) { _groceryCelebrated = true; celebrateGroceryDone(); }
@@ -4277,6 +4282,9 @@ function loadSampleData() {
 // UTILITIES
 // ===========================================================================
 function esc(s){if(!s)return'';const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+// For a value inside an HTML attribute (quotes too), and for a string passed to a function in an onclick="…"
+const escAttr = s => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const jsArg = s => escAttr(JSON.stringify(String(s == null ? '' : s)));
 // Chat histories survive reloads (keep the last 40 messages)
 function loadChatHistory(key){try{const h=JSON.parse(LS.getItem(key));return Array.isArray(h)?h:[];}catch(e){return [];}}
 function saveChatHistory(key,hist){try{LS.setItem(key,JSON.stringify(hist.slice(-40)));}catch(e){}}
@@ -4285,9 +4293,9 @@ function safeUrl(u){if(!u)return'';try{const p=new URL(u,location.href);if(p.pro
 // Deep link into DoorDash — to a restaurant search when known, else the home page.
 // Universal links open the DoorDash app on phones when it's installed.
 function doordashUrl(name){
-  if(!name) return 'https://www.doordash.com/';
   // /search/store/<name>/ returns real results; strip apostrophes (incl. curly) which hurt the match
-  const q = name.replace(/[‘’'`]/g,'').trim().replace(/\s+/g,' ');
+  const q = (name || '').replace(/[‘’'`]/g,'').trim().replace(/\s+/g,' ');
+  if(!q) return 'https://www.doordash.com/';
   return 'https://www.doordash.com/search/store/' + encodeURIComponent(q) + '/';
 }
 function openDoorDash(name){ window.open(doordashUrl(name), '_blank', 'noopener'); }
@@ -4464,9 +4472,10 @@ function unlockAudio() {
 // On a tap's touchend, not touchstart: iOS only counts a finished tap as a gesture, and a muted play() on
 // touchstart can succeed without unlocking anything, which left the bell silent later. Not on the end
 // of a scroll either, which may not count. (The touchstart listener also lets iOS show :active presses.)
-let _tapXY = null;
-document.addEventListener('touchstart', e => { const t = e.touches[0]; _tapXY = t ? [t.clientX, t.clientY] : null; }, { passive: true });
-document.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (_tapXY && t && Math.hypot(t.clientX - _tapXY[0], t.clientY - _tapXY[1]) <= 10) unlockAudio(); }, { passive: true });
+let _tapXY = null; // where a one-finger touch started; cleared once it moves more than 10px (a scroll or drag)
+document.addEventListener('touchstart', e => { const t = e.touches[0]; _tapXY = t && e.touches.length === 1 ? [t.clientX, t.clientY] : null; }, { passive: true });
+document.addEventListener('touchmove', e => { const t = e.touches[0]; if (_tapXY && t && Math.hypot(t.clientX - _tapXY[0], t.clientY - _tapXY[1]) > 10) _tapXY = null; }, { passive: true });
+document.addEventListener('touchend', () => { if (_tapXY) unlockAudio(); _tapXY = null; }, { passive: true });
 document.addEventListener('click', unlockAudio);
 document.addEventListener('visibilitychange', () => {
   // Coming back to the app: revive a context iOS suspended while we were away
@@ -5033,7 +5042,7 @@ function fmDayOffset(n) { const d = new Date(); d.setDate(d.getDate() + n); retu
 // Keep the wall display on one screen: on a busy day, trim step by step (finished events,
 // then extra week-ahead events, then today's list and the fact) and stop at the first that fits.
 // Then, if Today has two or more events, the fact steps aside and Today gets its events back.
-// If nothing fits (an upright iPad), the fact stays and the page scrolls.
+// If nothing fits (an upright iPad), the page scrolls and shows everything still to come.
 const FM_FIT_LEVELS = [{ todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 2 },
   { hidePast: 1, todayCap: 4, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 3, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 2, waCap: 2, tight: 1 },
   { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 },
@@ -5047,6 +5056,8 @@ function fmFitScreen() {
   try {
     let i = Math.max(0, FM_FIT_LEVELS.indexOf(_fmFit));
     while (fm.scrollHeight > fm.clientHeight + 1 && i < FM_FIT_LEVELS.length - 1) { _fmFit = FM_FIT_LEVELS[++i]; renderFridgeMode(); }
+    // Scrolls anyway (an upright iPad): trimming only hides things, so show everything still to come
+    if (fm.scrollHeight > fm.clientHeight + 1 && i > 1) { _fmFit = FM_FIT_LEVELS[1]; renderFridgeMode(); }
   } finally { _fmFitting = false; }
 }
 let _fmResizeT = null;
@@ -5115,11 +5126,11 @@ function renderFridgeMode() {
   let dinnerLabel = "Tonight's dinner", dinnerMain, dinnerActions = '';
   if (todayDD && todayDD.mode === 'eatingout') {
     dinnerLabel = "Tonight — Eating out";
-    dinnerMain = `<div class="fm-dish">🍽️ ${todayDD.restaurant ? esc(todayDD.restaurant) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
+    dinnerMain = `<div class="fm-dish">🍽️ ${ddRest(todayDD) ? esc(ddRest(todayDD)) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
   } else if (todayDD) {
     dinnerLabel = "Tonight — DoorDash";
     const cost = todayDD.cost ? ' · $' + Number(todayDD.cost).toFixed(2) : '';
-    dinnerMain = `<div class="fm-dish">🛵 ${todayDD.restaurant ? esc(todayDD.restaurant) : 'DoorDash night'}</div>
+    dinnerMain = `<div class="fm-dish">🛵 ${ddRest(todayDD) ? esc(ddRest(todayDD)) : 'DoorDash night'}</div>
        ${(todayDD.items || todayDD.cost) ? '<div class="fm-dish-sub">' + esc(todayDD.items || '') + cost + '</div>' : ''}`;
     dinnerActions = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${todayKey}')">🛵 Open DoorDash</button>`;
   } else {
@@ -5151,7 +5162,7 @@ function renderFridgeMode() {
     if (!dn) { weekHtml += `<div class="fm-wd fm-wd-empty">${day}<div class="fm-wd-dish">—</div></div>`; continue; }
     // A night out with no restaurant picked shows its kind once, as the dish, not again as a tag
     const kind = dn.kind === 'eatingout' ? '🍽️ Eating out' : dn.kind === 'doordash' ? '🛵 DoorDash' : '';
-    const rest = dn.kind === 'cook' ? '' : (dn.order.restaurant || '').trim();
+    const rest = dn.kind === 'cook' ? '' : ddRest(dn.order);
     const dish = dn.kind === 'cook' ? dn.recipe.name : (rest || kind);
     const tag = kind && rest ? `<div class="fm-wd-tag">${kind}</div>` : '';
     weekHtml += `<button class="fm-wd" onclick="openFridgeDay('${k}')">${day}<div class="fm-wd-dish">${esc(dish)}</div>${tag}</button>`;
@@ -5201,7 +5212,7 @@ function renderFridgeMode() {
 }
 
 // --- Kitchen recipe sheet: tap a dinner to see its recipe (or the order) and start cooking ---
-function fmOpenDoorDash(k) { const o = (data.doordash || { orders: [] }).orders.find(x => x.date === k); openDoorDash(o ? o.restaurant || '' : ''); }
+function fmOpenDoorDash(k) { const o = (data.doordash || { orders: [] }).orders.find(x => x.date === k); openDoorDash(ddRest(o)); }
 let _fmDayKey = '';
 function openFridgeDay(k, refresh) {
   const dn = fmDinnerOn(k); if (!dn) { if (refresh) closeFridgeDay(); return; }
@@ -5222,7 +5233,7 @@ function openFridgeDay(k, refresh) {
       <div class="fmr-col"><h4>Steps</h4>${steps.length ? `<ol class="fmr-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`
         : '<p class="fmr-none">No steps saved yet. Add them in the app, or cook from the ingredients.</p>'}</div>`;
   } else {
-    const o = dn.order, dd = dn.kind === 'doordash', rest = (o.restaurant || '').trim();
+    const o = dn.order, dd = dn.kind === 'doordash', rest = ddRest(o);
     head = `<div class="fmr-name">${dd ? '🛵' : '🍽️'} ${esc(rest || (dd ? 'DoorDash' : 'Eating out'))}</div>
       ${rest || o.cost ? `<div class="fmr-meta">${[rest ? (dd ? 'DoorDash' : 'Eating out') : '', o.cost ? '$' + Number(o.cost).toFixed(2) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
     if (dd) action = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${k}')">🛵 Open DoorDash</button>`;
