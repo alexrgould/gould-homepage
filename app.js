@@ -95,7 +95,8 @@ const SYNC_MAPS = ['mealPlan', 'checkedItems'];
 // JSON with sorted keys, so the server's copy compares equal to the same data here
 const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, n) => (o[n] = x[n], o), {}) : x);
 // Firestore refuses map keys that are empty or look like __x__ (a nameless grocery item, say) in any write: those stay on this device
-const _okKey = k => !!k && !/^__.*__$/.test(k);
+// ...and keys named like Object.prototype members ('constructor'): the unit maps here are plain objects
+const _okKey = k => !!k && !/^__.*__$/.test(k) && !(k in Object.prototype);
 // A section as the units it is saved in: { key: canon } for a map, { '': canon } otherwise
 function _units(f, v) { if (!SYNC_MAPS.includes(f)) return { '': canon(v) }; const u = {}; Object.keys(v || {}).forEach(k => { if (v[k] !== undefined && _okKey(k)) u[k] = canon(v[k]); }); return u; }
 // Per section, the units the family doc has as far as this device knows (from snapshots and
@@ -328,7 +329,9 @@ function startListening() {
 }
 function startListeningNow() {
   if (unsubscribe) unsubscribe();
-  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
+  // includeMetadataChanges: the server's copy is announced even when the cached copy already matched it, so a
+  // pending replay (applyReplay) is always checked against the server
+  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot({ includeMetadataChanges: true }, doc => {
     _listenRetry = 0;
     if (!doc.exists) return;
     if (_replay && !(doc.metadata && doc.metadata.fromCache)) applyReplay(doc.data());
@@ -355,7 +358,9 @@ function mergeRemote(remote) {
   const blank = emptyData(); let changed = false;
   SYNC_FIELDS.forEach(f => {
     const r = remote[f] || blank[f], ru = _units(f, r), val = _syncFieldValue(f), loc = _units(f, val), last = _lastSynced[f] || {}, sending = _sending(f);
-    const mine = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending)])].filter(u => u in sending || (_unsaved && loc[u] !== last[u]));
+    // Units waiting for the replay check stay as they are here until the server's copy is in (a cached copy may be stale)
+    const held = (_replay && _replay[f]) || {};
+    const mine = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending), ...Object.keys(held)])].filter(u => u in sending || u in held || (_unsaved && loc[u] !== last[u]));
     let v = r;
     if (mine.length) { if (!SYNC_MAPS.includes(f)) v = val; else { v = { ...r }; mine.forEach(k => { if (val[k] === undefined) delete v[k]; else v[k] = val[k]; }); } }
     // Remember the doc's units, except those still being saved: a snapshot shows them as sent, not as confirmed
