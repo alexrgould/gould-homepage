@@ -22,7 +22,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 - **Cuisine grouping** — recipes are organized by cuisine with collapsible groups
 - **Recipe search** — filter recipes by name
 - **URL import** — paste a recipe URL to fill in the name, ingredients (amount and name split, section labels left out), steps, servings, cook time and cuisine; it reads the recipe data sites publish (JSON-LD or microdata), the common WordPress recipe plugins, and pages that just have "Ingredients" and "Method" headings, and you check the form before saving
-- **Tidy Up Recipes** (Settings) — a one-time cleanup of recipes saved by the old importer: section labels saved as ingredients, amounts stuck in names, symbol codes, run-together steps and junk lines. It shows every change first and saves a backup before applying
+- **Tidy Up Recipes** (Settings) — a one-time cleanup of recipes saved by the old importer: section labels saved as ingredients, amounts stuck in names, symbol codes, run-together steps and junk lines. Only imported recipes (ones with a link) are touched, never ones typed in by hand. It shows every change first and saves a backup before applying
 - **Recipe Discovery** — built-in suggested recipes you can add to your book with one tap
 
 ### Cook Mode
@@ -36,7 +36,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 
 ### Kitchen Display
 - **Its own page** — `kitchen.html` is just the display, for a wall or counter iPad. Open it, then Share → Add to Home Screen and it launches straight to the display
-- **Shows** the clock, weather, tonight's dinner with a "start by" time, today's calendar, the next four dinners, grocery quick-add, the week ahead from Google Calendar, and a daily fact for the kids, all on one screen (on a busy day, if the screen is still full, the fact steps aside so Today can show more events)
+- **Shows** the clock, weather, tonight's dinner with a "start by" time (or, once that has passed, when dinner would be ready), today's calendar, the next four dinners, grocery quick-add, the week ahead from Google Calendar, and a daily fact for the kids, all on one screen (on a busy day, if the screen is still full, the fact steps aside so Today can show more events)
 - **Tap any dinner** (or Recipe on tonight's) to see its ingredients and steps, with a Start cooking button, so you can cook a meal ahead of time; DoorDash and eating-out nights show the order
 - **Stays current** — changes from other devices appear right away, calendar events refresh every 5 minutes, and the screen stays awake after the iPad wakes
 - **Fits both ways** — sideways fits on one screen; upright stacks and scrolls

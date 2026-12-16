@@ -3437,7 +3437,7 @@ function decodeEntities(s) {
       if (_ENT[e.toLowerCase()] !== undefined) return _ENT[e.toLowerCase()];
       // The rarer ones (&scaron;, &yacute;): the browser knows them all (a parsed copy: nothing in it runs)
       if (typeof DOMParser === 'undefined' || e.length > 31) return m;
-      if (!_entSeen.has(e) && _entSeen.size < 500) _entSeen.set(e, new DOMParser().parseFromString(m, 'text/html').documentElement.textContent);
+      if (!_entSeen.has(e) && _entSeen.size < 500) { const v = new DOMParser().parseFromString(m, 'text/html').documentElement.textContent; _entSeen.set(e, [...v].length <= 2 ? v : m); } // "&notes;" is not "¬" + "es;"
       return _entSeen.has(e) ? _entSeen.get(e) : m;
     });
 }
@@ -3454,7 +3454,7 @@ function findLdRecipe(html) {
   // A Recipe with ingredients or steps; a bare one (a name and a link in a "related recipes" list) only if there's nothing better
   const full = o => Object.keys(o).some(k => /^(recipeIngredient|ingredients|recipeInstructions)$/i.test(k));
   // Some pages capitalise the keys ("RecipeInstructions"): read as the usual ones
-  const keys = r => { Object.keys(r).forEach(k => { const l = k[0].toLowerCase() + k.slice(1); if (r[l] === undefined) r[l] = r[k]; }); return r; };
+  const keys = r => { Object.keys(r).forEach(k => { const l = k.charAt(0).toLowerCase() + k.slice(1); if (l && r[l] === undefined) r[l] = r[k]; }); return r; };
   let stub = null;
   const find = root => { // breadth first, so a top-level Recipe wins over one mentioned inside it
     let level = [root], seen = 0;
@@ -3488,28 +3488,38 @@ function recipeFromMarkup(html) {
   const scope = doc.querySelector('[itemtype*="schema.org/Recipe" i]') || doc;
   const text = el => (el.textContent || '').replace(/\s+/g, ' ').trim();
   // The first selector that matches, in the Recipe block or else the whole page; a match inside another is part of it
-  const first = sels => { for (const root of new Set([scope, doc])) for (const sel of sels) { const els = [...root.querySelectorAll(sel)].filter(e => text(e)); if (els.length) return els.filter(e => !els.some(o => o !== e && o.contains(e))); } return []; };
+  const first = sels => { for (const root of new Set([scope, doc])) for (const sel of sels) { const els = [...root.querySelectorAll(sel)].filter(e => text(e)); if (els.length) { const set = new Set(els); return els.filter(e => { for (let p = e.parentElement; p; p = p.parentElement) if (set.has(p)) return false; return true; }); } } return []; };
   // The Recipe's own property; a name only if it is the Recipe's (not a breadcrumb's, the author's or the publisher's)
   const prop = n => { const els = [...scope.querySelectorAll(`[itemprop="${n}"]`)]; return els.find(e => ((e.parentElement && e.parentElement.closest('[itemscope]')) || doc) === scope) || (n === 'name' ? null : els[0] || null); };
   const val = el => el ? (el.getAttribute('content') || el.getAttribute('datetime') || text(el)) : '';
   // An ingredient element may hold several lines (<br>, or its own list items, paragraphs or divs): kept apart
-  const lines = el => { const c = el.cloneNode(true); c.querySelectorAll('svg, button, script, style').forEach(e => e.remove()); c.querySelectorAll('br, li, p, div').forEach(e => e.after('\u0001')); return c.textContent.split('\u0001').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'); };
+  const lines = el => { const c = el.cloneNode(true); c.querySelectorAll('svg, button, script, style').forEach(e => e.remove());
+    // A group heading in front of its own list ("For the sauce" then the sauce's items) is a line of its own
+    c.querySelectorAll('ul, ol').forEach(e => { const p = e.parentElement; if (p && !/\d/.test([...p.childNodes].filter(n => !(n.nodeType === 1 && /^(UL|OL)$/.test(n.tagName))).map(n => n.textContent).join(''))) e.before('\u0001'); });
+    c.querySelectorAll('br, li, p, div').forEach(e => e.after('\u0001')); return c.textContent.split('\u0001').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n'); };
+  // An element's own words, without those of the lists and paragraphs inside it
+  const own = e => { let t = ''; const w = doc.createTreeWalker(e, 5, { acceptNode: n => n.nodeType === 1 && /^(LI|P|UL|OL)$/.test(n.tagName) ? 2 : 1 }); while (w.nextNode()) if (w.currentNode.nodeType === 3) t += w.currentNode.data; return t.replace(/\s+/g, ' ').trim(); };
   // A list printed twice (screen and print copies) is kept once
   const once = a => a.length > 1 && a.length % 2 === 0 && a.slice(0, a.length / 2).join('\n') === a.slice(a.length / 2).join('\n') ? a.slice(0, a.length / 2) : a;
   const ingredients = first(['[itemprop="recipeIngredient"]', '[itemprop="ingredients"]', '.wprm-recipe-ingredient', '.tasty-recipes-ingredients li', '.mv-create-ingredients li', '.zrdn-ingredients-list li', '.ingredients li']).map(lines);
   // A microdata instructions block may hold the steps as list items or paragraphs (the innermost ones, so none repeats)
   let steps = first(['.wprm-recipe-instruction-text', '.tasty-recipes-instructions li', '.mv-create-instructions li', '.zrdn-instructions-list li', '[itemprop="recipeInstructions"]', '.instructions li']);
-  steps = steps.flatMap(el => { const parts = [...el.querySelectorAll('li, p')].filter(e => !e.querySelector('li, p')).map(text).filter(Boolean); return parts.length ? parts : [text(el)]; });
+  steps = steps.flatMap(el => { const parts = [...(el.tagName === 'LI' ? [el] : []), ...el.querySelectorAll('li, p')].map(e => e.querySelector('li, p') ? own(e) : text(e)).filter(Boolean); return parts.length ? parts : [text(el)]; });
   // No recipe markup at all: the lists between an "Ingredients" heading and a "Method" one after it, then the list or paragraphs under "Method"
   if (!ingredients.length && !steps.length && doc.body) {
-    const heading = (re, from) => [...doc.body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,strong,b,span,div,dt,th,summary,button')].find(e => (!from || from.compareDocumentPosition(e) & 4) && !(from && from.contains(e)) && e.children.length <= 1 && text(e).length < 40 && re.test(text(e)));
+    const short = e => { let n = 0; const t = doc.createTreeWalker(e, 4); while (t.nextNode()) if ((n += t.currentNode.data.length) > 400) return false; return text(e).length < 40; };
+    const heading = (re, from) => [...doc.body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,strong,b,span,div,dt,th,summary,button')].find(e => (!from || from.compareDocumentPosition(e) & 4) && !(from && from.contains(e)) && e.children.length <= 1 && short(e) && re.test(text(e)));
     const under = (h, until) => {
-      const lis = [], ps = [], w = doc.createTreeWalker(doc.body, 1); w.currentNode = h;
+      const lis = [], ps = [], w = doc.createTreeWalker(doc.body, 1); w.currentNode = h; let box = null, n = 0;
       while (w.nextNode() && lis.length + ps.length < 60) {
         const e = w.currentNode; if (h.contains(e)) continue;
-        if (until ? e === until || until.compareDocumentPosition(e) & 4 : /^(H[1-3]|FOOTER|ASIDE|FORM)$/.test(e.tagName) && (lis.length || ps.length)) break;
-        if (e.tagName === 'LI' && !e.querySelector('li') && text(e)) lis.push(text(e));
-        else if (e.tagName === 'P' && !e.closest('li') && text(e)) ps.push(text(e));
+        if (until ? e === until || until.compareDocumentPosition(e) & 4 : (/^(H[1-3]|FOOTER|ASIDE|FORM)$/.test(e.tagName) || h.className && e.tagName === h.tagName && e.className === h.className) && (lis.length || ps.length)) break;
+        // The steps end where the block holding the first two of them ends (a nutrition panel or related posts come after)
+        if (!until && box && !box.contains(e)) break;
+        if (!/^(LI|P)$/.test(e.tagName) || e.parentElement.closest('li, button, a, nav, label') || !text(e)) continue;
+        if (e.tagName === 'P') ps.push(...lines(e).split('\n'));
+        else { const o = own(e), subs = [...e.querySelectorAll('li')].filter(x => !x.querySelector('li')).map(text).filter(Boolean); lis.push(...(subs.length && !/\d/.test(o) ? subs : [text(e)])); }
+        if (++n === 2) for (box = h.parentElement; box && !box.contains(e);) box = box.parentElement;
       }
       return lis.length ? lis : ps;
     };
@@ -3519,7 +3529,7 @@ function recipeFromMarkup(html) {
     ingredients.push(...under(ih, mh)); steps = under(mh);
     if (!ingredients.some(i => /\d/.test(i)) || !steps.length) return null; // an amount somewhere, and steps
   }
-  const name = val(prop('name')) || text(doc.querySelector('.wprm-recipe-name, .tasty-recipes-title, .mv-create-title, h1') || {}) || val(doc.querySelector('meta[property="og:title"]'));
+  const name = val(prop('name')) || text(doc.querySelector('.wprm-recipe-name, .tasty-recipes-title, .mv-create-title, h1:not([hidden]):not([aria-hidden="true"]):not([class*="sr-only"]):not([class*="screen-reader"]):not([class*="visually-hidden"]):not([class*="visuallyhidden"])') || {}) || val(doc.querySelector('meta[property="og:title"]'));
   if (!ingredients.length && !steps.length) return null;
   return { name, recipeIngredient: once(ingredients), recipeInstructions: once(steps), recipeYield: val(prop('recipeYield')), totalTime: val(prop('totalTime')), prepTime: val(prop('prepTime')), cookTime: val(prop('cookTime')), recipeCuisine: val(prop('recipeCuisine')) };
 }
@@ -3530,7 +3540,7 @@ function ldSteps(x, out = []) {
   if (typeof x === 'string' || typeof x === 'number') {
     // A raw line break inside a sentence ("gas mark 3\r\nand grease") is a space; <br> and </p> still end a line.
     // Steps run together are split: "the pan.Add", "in the pan.Öl", "salt.2. Bring", "dough: 1. In a pan"
-    pageText(String(x).replace(/([^\s.!?:;>])[ \t]*\r?\n\s*(?=\p{Ll})/gu, '$1 ')).replace(/([\p{Ll})])\.(\p{Lu}\p{Ll})/gu, '$1.\n$2').replace(/([.!?:])\s*(\d{1,2}[.)]\s*\p{Lu})/gu, '$1\n$2').split('\n').forEach(l => {
+    pageText(String(x).replace(/([^\s.!?:;>])[ \t]*\r?\n[ \t]*(?=\p{Ll}|\d+(?![\d.):]|\s*[-–]?\s+\p{Lu}))/gu, '$1 ')).replace(/([\p{Ll})])\.(\p{Lu}\p{Ll})/gu, '$1.\n$2').replace(/([.!?]|(?<!\d):)\s*(\d{1,2}[.)]\s*\p{Lu})/gu, '$1\n$2').split('\n').forEach(l => {
       if (/^((step|stap|schritt|[ée]tape|paso|passo)\s*)?\d{1,2}\s*[.):]?$/i.test(l)) return; // a "Step 2" line on its own
       l = l.replace(/^(?:(?:[Ss]tep|[Ss]tap|[Ss]chritt|[ÉéEe]tape|[Pp]aso|[Pp]asso)\s*)?\d{1,2}\s*(?:[.):]\s+(?=\D)|[.)](?=\p{Lu})|[-–]\s+(?=\D))/u, '').trim(); // "1. ", "2.Cream", "1- "
       if (l) out.push(l);
@@ -3548,7 +3558,7 @@ function ldSteps(x, out = []) {
   }
   // A step whose name holds its first words ("Add" + "the garlic and cook...", "Place flour in a bowl" + ". Cut the butter...")
   const text = pageText([].concat(x.text || x.Text || []).join(', ')), name = pageText(x.name || x.Name || ''); // a text split at its commas into a list
-  if (text && name && /^[\p{Ll},.;:]/u.test(text) && !_stepKey(text).includes(_stepKey(name))) return ldSteps(name + (/^[,.;:]/.test(text) ? '' : ' ') + text, out);
+  if (text && name && /^[\p{Ll},.;:]/u.test(text) && !/^((step|stap|schritt|[ée]tape|paso|passo)\s*)?\d{1,2}\s*[.):]?$/i.test(name) && !_stepKey(text).includes(_stepKey(name))) return ldSteps(name + (/^[,.;:]/.test(text) ? '' : ' ') + text, out);
   return ldSteps(text || name || x.description || '', out);
 }
 // Ingredient lines: "1 (14 oz) can tomatoes", "2 to 3 cloves garlic", "200 g flour", "½ cup milk", "1 cup / 235 g oil"
@@ -3560,7 +3570,7 @@ const _QUNIT = String.raw`(?:cups?|c\.|tablespoons?|tbsps?|tbls?|tbs|teaspoons?|
 const _QPACK = String.raw`(?:cans?|tins?|jars?|packages?|pkgs?|packets?|bags?|box(?:es)?|cartons?|bottles?|containers?|pouch(?:es)?|envelopes?|sticks?|blocks?)`;
 const _QINCH = String.raw`(?:-?\s*(?:inch(?:es)?|in\.)|["″]|\s*cm)\s*(?=(?:piece|knob|chunk|stick|slice|length|round|square|cube)s?\b)`;
 const _ING_HEAD = new RegExp(String.raw`^(?:about|approx\.?|approximately|~)?\s*${_QN}(?:\s*(?:-|–|—|to|or)\s*${_QN})?(?:\s*[x×]\s*${_QN})?(?:\s*\([^)]*\))?(?:${_QINCH})?(?:\s*${_QSIZE})?(?:(?:\s*|-)${_QUNIT}(?![a-z])\.?(?:\(e?s\))?(?:(?:\s*|-)${_QPACK}(?![a-z])\.?)?)?`, 'i');
-const _ING_ALT = new RegExp(String.raw`^\s*/\s*(${_QN}(?:\s*[-–]\s*${_QN})?\s*${_QUNIT}(?![a-z])\.?)`, 'i');
+const _ING_ALT = new RegExp(String.raw`^\s*(?:/|[-–—])\s*(${_QN}(?:\s*[-–]\s*${_QN})?\s*${_QUNIT}(?![a-z])\.?)`, 'i');
 const _ING_PLUS = new RegExp(String.raw`^\s*(?:\+|plus)\s*(${_QN}\s*(?:${_QUNIT}(?![a-z])\.?)?)`, 'i');
 // A group heading inside the list ("For the sauce:", "TOPPING") rather than an ingredient
 function isIngredientHeading(l) {
@@ -3572,11 +3582,11 @@ function parseIngredientLine(line) {
   const l = pageText(line).replace(/\n/g, ' ').replace(/^(?:[-•*·▢□☐]|#+(?=\s))\s*/, '').replace(/\(\s*[,;]\s*/g, '(').replace(/\(\s*\(([^()]*)\)\s*\)/g, '($1)').trim();
   if (!l || isIngredientHeading(l)) return null;
   const m = l.match(_ING_HEAD);
-  let rest = m ? l.slice(m[0].length).replace(/^\s*[-–—]\s+(?!(?:to|or)\b)/i, ' ') : '';
+  let rest = m ? l.slice(m[0].length).replace(/^\s*[-–—]\s+(?!(?:to|or)\b|[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/i, ' ') : '';
   let x = m && !/\p{L}/u.test(rest) && m[0].match(/\s((?:whole\s+)?cloves?)\s*$/i);
   if (x) return { name: x[1], quantity: m[0].slice(0, x.index).trim() };
   // No amount ("Salt to taste"), or the number is a size ('9" pie crust', "10-inch tortillas"): the whole line is the name
-  if (!m || !/\p{L}/u.test(rest) || /^\s*(["″'’]|-?\s*inch(es)?\b|-)/i.test(rest)) return { name: l, quantity: '' };
+  if (!m || !/\p{L}/u.test(rest) || /^\s*(["″'’]|-?\s*inch(es)?\b|-(?!\s*[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕]))/i.test(rest)) return { name: l, quantity: '' };
   let quantity = m[0].trim(); const notes = [];
   for (; ;) {
     if ((x = rest.match(/^\s*\(([^)]*)\)/))) notes.push(x[1].trim());       // "(240 ml)", "(divided)": kept, after the name
@@ -3605,7 +3615,7 @@ function isoMinutes(d) {
   return h || mi ? Math.round((h ? +h[1] * 60 : 0) + (mi ? +mi[1] : 0)) : 0;
 }
 // An amount alone on its line ("2\nbay leaf" in one ingredient) belongs to the next line
-const joinAmountLines = ls => ls.reduce((a, l) => { const p = a.length - 1, m = p >= 0 && a[p].match(_ING_HEAD); if (m && !/\p{L}/u.test(a[p].slice(m[0].length))) a[p] += ' ' + l; else a.push(l); return a; }, []);
+const joinAmountLines = ls => ls.reduce((a, l) => { const p = a.length - 1, m = p >= 0 && a[p].match(_ING_HEAD); if (m && !/\p{L}/u.test(a[p].slice(m[0].length)) && !(/\p{L}/u.test(a[p]) && /^\s*[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕⅖⅗⅘]/.test(l))) a[p] += ' ' + l; else a.push(l); return a; }, []);
 // Everything the recipe form needs from a page's Recipe
 function recipeFromLd(r) {
   // Ingredient groups may come as lists of lists
@@ -3614,8 +3624,11 @@ function recipeFromLd(r) {
   // A heading on its own ("Butter Block:") leads the step after it, as a section name does
   const steps = ldSteps(r.recipeInstructions).reduce((a, s) => { const h = a[a.length - 1]; if (h && h.length < 60 && /:$/.test(h) && !/[.!?]/.test(h)) a[a.length - 1] = h + ' ' + s; else a.push(s); return a; }, []);
   const yields = [].concat(r.recipeYield || r.yield || []).map(y => pageText(y && typeof y === 'object' ? y.value || y['@value'] || '' : y).slice(0, 200));
-  // Servings: a yield that says so, or a bare number when no other yield says what it counts (["39", "39 cookies"] is cookies)
-  const serving = yields.find(y => /serv|people|person|portion/i.test(y)) || (yields.length && yields.every(y => /^\d+$/.test(y)) ? yields[0] : '')
+  // Servings: a yield that says so, or a bare number when no other yield counts that many items (["39", "39 cookies"] is cookies;
+  // ["4", "4 1.25 cups lentils"] is 4 servings of a size), or a count of things eaten one each ("4 burgers", "1 drink")
+  const serving = yields.find(y => /serv|people|person|portion/i.test(y))
+    || yields.find(y => /^\d+$/.test(y) && (yields.length === 1 || +y > 1 && !yields.some(z => z !== y && (z.match(/\d+/) || [])[0] === y && !/^\D*\d+(?:\s*[-–]\s*\d+)?\s+\d/.test(z))))
+    || yields.find(y => /\d\s*(burgers?|sandwich(es)?|drinks?|tacos?|bowls?|wraps?|plates?)\b/i.test(y))
     || yields.find(y => /^\d+\b/.test(y) && !/^\d+$/.test(y) && !/cookie|muffin|cupcake|bar|square|slice|piece|loa(f|ves)|cup|dozen|roll|bun|biscuit|scone|ball|truffle|pancake|waffle|cake|pie|tart|jar|quart|pint|lit(er|re)|gallon|ounce|oz|pound|lb|gram|\bg\b|ml|inch|tortilla|taco|sandwich|burger|patt(y|ies)|skewer|wing|dumpling|crepe|bite|pop|cone|glass|drink|batch|serving size/i.test(y));
   // The number that goes with "servings" ("24 cookies (12 servings)" is 12; "Serves 4-6" is 4)
   const servings = serving ? parseInt((serving.match(/(\d+)(?:\s*\S{1,3}\s*\d+)?\s*(?:serv|people|person|portion)/i) || serving.match(/(?:serves|servings?|feeds)\s*:?\s*(\d+)/i) || serving.match(/(\d+)/) || [])[1], 10) || 0 : 0;
@@ -3661,7 +3674,7 @@ async function importFromUrl() {
     document.getElementById('ingredientRows').innerHTML = '';
     r.ingredients.forEach(i => addIngredientRow(i.name, i.quantity, i.category));
     if (!r.ingredients.length) addIngredientRow();
-    toast(r.ingredients.length ? `Imported "${r.name}" with ${r.ingredients.length} ingredients. Check it over, then Save.` : `Imported "${r.name}", but its ingredients weren't found. Add them, then Save.`);
+    toast(r.ingredients.length ? `Imported "${r.name}" with ${r.ingredients.length} ingredient${r.ingredients.length === 1 ? '' : 's'}. Check it over, then Save.` : `Imported "${r.name}", but its ingredients weren't found. Add them, then Save.`);
   }catch(err){setImportStatus('Error: '+err.message,'error');}
   document.getElementById('importBtn').disabled=false;
 }
@@ -3681,20 +3694,26 @@ function guessCategory(name) {
 // TIDY UP RECIPES: a one-time cleanup of recipes saved by the old importer
 // ===========================================================================
 // Only what is clearly a leftover changes; the family sees every change first, and a backup is saved before.
-const _TIDY_META_LINE = /^(source|tags?|image|photo|nutrition(\s+facts)?|keywords|author|category|course|cuisine)\s*:/i;
+const _TIDY_META_LINE = /^(tags?|image|photo|nutrition(\s+facts)?|keywords|category|course|cuisine)\s*:/i; // "Source:" is often the family's own note
 const _TIDY_SERVES = /^(?:serves|servings|yield|makes)\s*:?\s*(\d+)(?:\s*(?:-|–|to)\s*\d+)?\s*(?:servings?|people|persons?|portions?)?\s*\.?$/i;
 const _TIDY_TIME = /^(prep|cook|total|active|inactive|bake)(?:\s+time)?\s*:?\s*((?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m)\.?\s*)+)$/i;
 // One ingredient row as it should be: [] for a heading saved as an ingredient, else one row
 function tidyIngredient(i) {
   const name = decodeEntities(i.name || '').replace(/⁄/g, '/').trim(), qty = decodeEntities(i.quantity || '').replace(/⁄/g, '/').trim();
-  if (!qty && isIngredientHeading(name)) return [];
+  // A heading reads like one ("For the glaze:", "TO SERVE"); a row in capitals alone may be a real ingredient ("SALT")
+  if (!qty && isIngredientHeading(name) && (/:\s*$/.test(name) || /^(for|to)\b/i.test(name))) return [];
   // The old importer's leftovers: glue amount and name back into the line and read it again
   let line = null;
-  if (!qty && /^(\d|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/.test(name)) line = name;                     // "½ cup milk" all in the name
+  if (!qty && /^&/.test(String(i.name || '').trim()) && /^(\d|[¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/.test(name)) line = name; // "&frac12; cup milk" all in the name ("2% milk" stays)
   else if (qty && /^(s|es|\.)(\s|$)/.test(name)) line = qty + name;                     // "2 head" + "s garlic"
   else if (qty && /^\/\s*\d/.test(name)) line = qty + name;                            // "1" + "/2 cup sugar"
-  else if (/^\d+(\.\d+)?$/.test(qty) && /^((to|or|-|–)\s*\d|\(\s*\d|(g|kg|ml|l|cl|dl|sticks?|packages?|pkgs?|jars?|tins?|bottles?|packets?|bags?|box(es)?|cartons?|containers?)\b)/i.test(name)) line = qty + ' ' + name; // "2" + "to 3 cloves garlic"
-  if (line) { const p = parseIngredientLine(line); if (p && p.quantity) return [{ ...i, name: p.name, quantity: p.quantity }]; }
+  else if (/^\d+(\.\d+)?$/.test(qty) && /^((to|or|-|–)\s*\d|\(\s*\d|(g|kg|ml|l|cl|dl|sticks?|packages?|pkgs?|jars?|tins?|bottles?|packets?|bags?|box(es)?|cartons?|containers?)(?![\p{N}\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]))/iu.test(name)) line = qty + ' ' + name; // "2" + "to 3 cloves garlic" (not "1" + "lök")
+  else if (/^\d+$/.test(qty) && /^,\d/.test(name)) line = qty + name;                // "0" + ",5 lemons"
+  else if (qty && /^(plus|\+)\s*[\d¼½¾⅓⅔⅛⅜⅝⅞]/i.test(name)) line = qty + ' ' + name; // "1 cup" + "plus 1 tablespoon oil"
+  else if (/^(\d+\s+)?\d+\/\d+$|^\d*\s*[¼½¾⅓⅔⅛⅜⅝⅞]$/.test(qty) && /^(to|or|-|–)\s*[\d¼½¾⅓⅔⅛⅜⅝⅞]/i.test(name)) line = qty + ' ' + name; // "½" + "to 1 cup water"
+  else if (/^\d+$/.test(qty) && (/^and\s+\d+\/\d+\s/i.test(name) || /^[¼½¾⅓⅔⅛⅜⅝⅞]\s/.test(name))) line = qty + ' ' + name; // "1" + "and 1/2 cups"
+  else if (!qty && /^(about|approx\.?|approximately|~)\s*[\d¼½¾⅓⅔⅛⅜⅝⅞]/i.test(name)) line = name; // "about 1 cup stock"
+  if (line) { const p = parseIngredientLine(line); if (p && p.quantity && (p.name !== name || p.quantity !== qty)) return [{ ...i, name: p.name, quantity: p.quantity }]; }
   return name !== (i.name || '') || qty !== (i.quantity || '') ? [{ ...i, name, quantity: qty }] : [i];
 }
 // Steps as they should be; leading "Serves 4." / "Prep 5 min." sentences and Source:/Tags: lines go to meta
@@ -3711,7 +3730,8 @@ function tidyNotes(notes, meta) {
     for (; i < sents.length; i++) {
       const x = sents[i].trim(), sv = x.match(_TIDY_SERVES), tm = x.replace(/\.$/, '').match(_TIDY_TIME);
       if (sv) { if (!meta.servings) meta.servings = +sv[1]; }
-      else if (tm) { const m = isoMinutes(tm[2]); if (/total/i.test(tm[1])) meta.total = m; else meta.parts = (meta.parts || 0) + m; }
+      // "Cook time: 30 min" is a time; "Bake 25 minutes." on its own is a step
+      else if (tm && (i > 0 || !/^(cook|bake)$/i.test(tm[1]) || /^\S+\s+time\b|:/i.test(x))) { const m = isoMinutes(tm[2]); if (/total/i.test(tm[1])) meta.total = m; else meta.parts = (meta.parts || 0) + m; }
       else break;
       meta.dropped.push(x);
     }
@@ -3721,6 +3741,7 @@ function tidyNotes(notes, meta) {
 }
 // What tidying would change in one recipe, or null if nothing
 function tidyRecipe(r) {
+  if (!String(r.url || '').trim()) return null; // typed in, not imported: nothing of the old importer's to tidy
   const changes = [], meta = { dropped: [] }, q = s => '“' + s + '”';
   const name = decodeEntities(r.name || '').trim();
   if (name !== (r.name || '')) changes.push('Name: ' + name);
@@ -3732,22 +3753,23 @@ function tidyRecipe(r) {
     ingredients.push(...out);
   });
   const notes = tidyNotes(r.notes, meta), before = String(r.notes || '').split(/\n+/).map(l => l.trim()).filter(Boolean);
-  if (notes !== before.join('\n')) {
+  const ws = x => x.replace(/[^\S\n]+/g, ' '), notesChanged = ws(notes) !== ws(before.join('\n')); // spaces alone are no change
+  if (notesChanged) {
     const split = meta.split;
-    const what = [meta.dropped.length ? 'removed ' + meta.dropped.slice(0, 2).map(d => q(d.length > 40 ? d.slice(0, 40) + '…' : d)).join(', ') + (meta.dropped.length > 2 ? ` and ${meta.dropped.length - 2} more` : '') : '', split > 0 ? `${split} run-together step${split === 1 ? '' : 's'} split` : '', /&|</.test(r.notes || '') ? 'symbol codes fixed' : ''].filter(Boolean);
+    const what = [meta.dropped.length ? 'removed ' + meta.dropped.slice(0, 2).map(d => q(d.length > 40 ? d.slice(0, 40) + '…' : d)).join(', ') + (meta.dropped.length > 2 ? ` and ${meta.dropped.length - 2} more` : '') : '', split > 0 ? `${split} run-together step${split === 1 ? '' : 's'} split` : '', /&(#\d+|#x[0-9a-f]+|[a-z]+\d*);|<\/?[a-z][^>]*>/i.test(r.notes || '') ? 'symbol codes fixed' : ''].filter(Boolean);
     changes.push('Steps: ' + (what.join('; ') || 'tidied'));
   }
   const servings = !r.servings && meta.servings ? meta.servings : 0, cookMinutes = !r.cookMinutes ? meta.total || meta.parts || 0 : 0;
   if (servings) changes.push('Servings: ' + servings);
   if (cookMinutes) changes.push('Cook time: ' + cookMinutes + ' min');
-  return changes.length ? { id: r.id, name, ingredients, notes, servings, cookMinutes, changes } : null;
+  return changes.length ? { id: r.id, name, ingredients, notes: notesChanged ? notes : (r.notes || ''), servings, cookMinutes, changes } : null;
 }
 function openTidyRecipes() {
   const found = (data.recipes || []).map(tidyRecipe).filter(Boolean), el = document.getElementById('tidyContent');
   el.innerHTML = !found.length ? '<p style="font-size:14px;color:var(--text-secondary);">Nothing to tidy: your recipes look clean.</p>'
     : `<p style="font-size:13px;color:var(--text-secondary);margin-bottom:8px;">${found.length} of ${data.recipes.length} recipes can be tidied. Untick any you'd rather leave as they are.</p>` +
       found.map(t => `<label class="tidy-item"><input type="checkbox" data-tidy="${escAttr(t.id)}" checked> ${esc(t.name)}<ul>${t.changes.slice(0, 8).map(c => `<li>${esc(c)}</li>`).join('')}${t.changes.length > 8 ? `<li>…and ${t.changes.length - 8} more</li>` : ''}</ul></label>`).join('') +
-      `<p style="font-size:12px;color:var(--text-secondary);margin:10px 0;">Do this on one device while nobody else is editing recipes. A backup is saved first, so Settings → Backups can undo it.</p><button class="btn btn-primary btn-block" id="tidyApplyBtn" onclick="applyTidyRecipes()">Tidy the ticked recipes</button>`;
+      `<p style="font-size:12px;color:var(--text-secondary);margin:10px 0;">${firebaseReady && familyCode ? 'Do this on one device while nobody else is editing recipes. A backup is saved first, so Settings → Backups can undo it.' : "This device doesn't sync, so no backup can be saved first."}</p><button class="btn btn-primary btn-block" id="tidyApplyBtn" onclick="applyTidyRecipes()">Tidy the ticked recipes</button>`;
   document.getElementById('tidyModal').classList.add('open');
 }
 function closeTidyRecipes() { document.getElementById('tidyModal').classList.remove('open'); }
@@ -3756,7 +3778,8 @@ async function applyTidyRecipes() {
   if (!ids.length) { toast('Nothing ticked'); return; }
   btn.disabled = true; btn.textContent = 'Saving a backup…';
   if (firebaseReady && familyCode) {
-    if (!(await backupNow('before-tidy'))) { toast("Couldn't save a backup first, so nothing changed. Check your connection and try again."); btn.disabled = false; btn.textContent = 'Tidy the ticked recipes'; return; }
+    // Each tidy gets its own backup, so a second one today keeps the first
+    if (!(await backupNow('before-tidy-' + new Date().toTimeString().slice(0, 8).replace(/:/g, '')))) { toast("Couldn't save a backup first, so nothing changed. Check your connection and try again."); btn.disabled = false; btn.textContent = 'Tidy the ticked recipes'; return; }
   } else if (!confirm("This device doesn't sync, so no backup can be saved first. Tidy anyway?")) { btn.disabled = false; btn.textContent = 'Tidy the ticked recipes'; return; }
   let n = 0;
   ids.forEach(id => {
@@ -4288,7 +4311,7 @@ function scaleQty(q, factor) {
   const range = q.match(/^([\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕/. ]+?)\s*(-|–|—|\bto\b|\bor\b)\s*([\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕].*)$/);
   if (range && parseQty(range[1]) && !parseQty(range[1]).unit && parseQty(range[3])) return scaleQty(range[1].trim(), factor) + (/^[a-z]/i.test(range[2]) ? ' ' + range[2] + ' ' : range[2]) + scaleQty(range[3], factor);
   const plus = q.split(/\s*\+\s*|\s+plus\s+/i);
-  if (plus.length > 1 && plus.every(x => parseQty(x))) return plus.map(x => scaleQty(x, factor)).join(' + ');
+  if (plus.length > 1 && plus.every(x => parseQty(x) || parseQty(x.replace(/^[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕/. ]+?\s*(?:-|–|—|\bto\b|\bor\b)\s*(?=[\d¼½¾⅓⅔⅛⅜⅝⅞⅙⅚⅕])/i, '')))) return plus.map(x => scaleQty(x, factor)).join(' + ');
   const times = q.match(/^(\d+(?:\.\d+)?)\s*([x×])\s*(\d.*)$/); // not "1 xl egg"
   if (times) return fmtQtyNum(+times[1] * factor) + ' ' + times[2] + ' ' + times[3];
   const p = parseQty(q);
@@ -4301,6 +4324,7 @@ function scaleQty(q, factor) {
 }
 // Plurals: "1 cup" ×2 → "2 cups", "2 cups" ×0.5 → "1 cup", "2 bunches" ×0.5 → "1 bunch"
 function pluralUnit(unit, n) {
+  const pre = String(unit || '').match(/^(\([^)]*\)\s*)(\S.*)$/); if (pre) return pre[1] + pluralUnit(pre[2], n); // "(14 oz) can" → "(14 oz) cans"
   if (/^[a-z]+s$/i.test(unit) && n <= 1) return /(oes|ches|shes|xes|sses)$/i.test(unit) ? unit.slice(0, -2) : unit.replace(/s$/i, '');
   if (/^(cup|clove|can|tin|jar|slice|piece|egg|onion|carrot|lime|lemon|tablespoon|teaspoon|pound|ounce|stick|stalk|sprig|head|fillet|sheet|bag|bottle|package|packet|container|carton|handful|scoop|cube|knob|chunk|pint|quart|gallon|liter|litre)$/i.test(unit) && n > 1) return unit + 's';
   if (/^(bunch|pinch|dash|box|pouch)$/i.test(unit) && n > 1) return unit + 'es';
@@ -4312,6 +4336,12 @@ function combineQuantities(qs) {
   if (qs.length === 1) return qs[0];
   // One amount n times (a recipe planned twice): scaled, so "2 to 3 cloves" and "1 tbsp + 1 tsp" stay right
   if (qs.every(q => q === qs[0])) { const s = scaleQty(qs[0], qs.length); if (s !== qs[0] + ' ×' + fmtQtyNum(qs.length)) return s; }
+  // With other amounts too: "1 tbsp + 1 tsp" adds up part by part, and an amount that repeats counts once, scaled
+  const parts = qs.flatMap(q => { const p = q.split(/\s*\+\s*|\s+plus\s+/i); return p.length > 1 && p.every(x => parseQty(x)) ? p : [q]; });
+  if (parts.length > qs.length) return combineQuantities(parts);
+  const count = new Map(); qs.forEach(q => count.set(q, (count.get(q) || 0) + 1));
+  const merged = [...count].flatMap(([q, n]) => { const s = n > 1 ? scaleQty(q, n) : q; return n > 1 && s === q + ' ×' + fmtQtyNum(n) ? Array(n).fill(q) : [s]; });
+  if (merged.length < qs.length) return combineQuantities(merged);
   // A range (parseQty refuses one), a "+" amount or "2 x 400g" isn't one number: listed, not added
   const parsed = qs.map(q => /\+|\bplus\b/i.test(q) || /^[\d.\s]+[x×]\s*\d/i.test(q) ? null : parseQty(q));
   if (parsed.every(Boolean)) {
@@ -4326,8 +4356,8 @@ function combineQuantities(qs) {
     }
   }
   // Mixed units: each unit's amounts add up ("1 cup", "2 tbsp", "1 cup" → "2 cups + 2 tbsp")
-  const groups = [];
-  qs.forEach((q, i) => { const u = parsed[i] ? normUnit(parsed[i].unit) : null, g = u !== null && groups.find(g => g.u === u); if (g) g.qs.push(q); else groups.push({ u, qs: [q] }); });
+  const groups = [], byUnit = new Map();
+  qs.forEach((q, i) => { const u = parsed[i] ? normUnit(parsed[i].unit) : null, g = u !== null && byUnit.get(u); if (g) g.qs.push(q); else { const n = { u, qs: [q] }; groups.push(n); if (u !== null) byUnit.set(u, n); } });
   if (groups.length < qs.length) return groups.map(g => combineQuantities(g.qs)).join(' + ');
   return qs.join(' + ');
 }
@@ -5471,7 +5501,12 @@ function renderFridgeMode() {
       const rec = recommendedStart(cookMin);
       const now = new Date();
       if (now < rec.start) metaLine = `Start by <strong>${fmtTime(rec.start)}</strong> to eat at ${fmtTime(rec.dinner)}`;
-      else if (now < rec.dinner) metaLine = cookMin <= 180 ? `Start soon to eat by ${fmtTime(rec.dinner)}` : `Takes ${fmtMins(cookMin)} in all`;
+      else if (now < rec.dinner) {
+        // Past the start time: when dinner would be if cooking starts now, or that tonight is too late
+        const ready = new Date(now.getTime() + cookMin * 60000);
+        metaLine = ready.toDateString() === now.toDateString() ? `Start now to eat about ${fmtTime(ready)}`
+          : 'Too late for tonight: it needed starting ' + (rec.start.toDateString() === now.toDateString() ? 'by ' + fmtTime(rec.start) : 'the day before');
+      }
     }
     const subBits = [];
     if (tonight && tonight.cuisine) subBits.push(esc(tonight.cuisine));
@@ -6359,7 +6394,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v76'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v77'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {

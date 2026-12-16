@@ -164,7 +164,7 @@ h3 { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: var(--text-se
 .sync-dot.offline { background: var(--red); }
 
 /* TOAST */
-.toast { position: fixed; bottom: calc(96px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%) translateY(10px); background: var(--text); color: white; padding: 10px 20px; border-radius: 999px; font-size: 14px; font-weight: 500; z-index: 3500; opacity: 0; transition: opacity 0.3s, transform 0.35s cubic-bezier(.22,1,.36,1); pointer-events: none; max-width: 90%; text-align: center; }
+.toast { position: fixed; bottom: calc(96px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%) translateY(10px); background: var(--text); color: white; padding: 10px 20px; border-radius: 999px; font-size: 14px; font-weight: 500; z-index: 3500; opacity: 0; transition: opacity 0.3s, transform 0.35s cubic-bezier(.22,1,.36,1); pointer-events: none; width: max-content; max-width: 90%; text-align: center; }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 /* EMPTY STATE */
