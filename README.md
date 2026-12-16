@@ -21,7 +21,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 - **Family star ratings** — rate recipes 1-5 stars; ratings influence smart meal planning
 - **Cuisine grouping** — recipes are organized by cuisine with collapsible groups
 - **Recipe search** — filter recipes by name
-- **URL import** — paste a recipe URL to fill in the name, ingredients (amount and name split, section labels left out), steps, servings, cook time and cuisine; it reads the recipe data sites publish (JSON-LD or microdata) and the common WordPress recipe plugins, and you check the form before saving
+- **URL import** — paste a recipe URL to fill in the name, ingredients (amount and name split, section labels left out), steps, servings, cook time and cuisine; it reads the recipe data sites publish (JSON-LD or microdata), the common WordPress recipe plugins, and pages that just have "Ingredients" and "Method" headings, and you check the form before saving
 - **Tidy Up Recipes** (Settings) — a one-time cleanup of recipes saved by the old importer: section labels saved as ingredients, amounts stuck in names, symbol codes, run-together steps and junk lines. It shows every change first and saves a backup before applying
 - **Recipe Discovery** — built-in suggested recipes you can add to your book with one tap
 
@@ -29,7 +29,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 - **Step-by-step cooking view** — full-screen steps in large type, swipe or tap through, with auto-detected tap-to-start timers ("5-6 minutes" becomes a timer)
 - **Real alarms** — timers ring a repeating chime with a full-width banner until dismissed (60s max), vibrate on phones, and survive iOS tab throttling because they're based on wall-clock end times, not tick counting
 - **Ingredients while you cook** — on wide screens (kitchen iPad landscape) the full ingredient list stays pinned beside the steps with the current step's items highlighted; on phones a 🧾 Ingredients button flips to a full-screen checklist and back to your step
-- **Serving scaling** — ½×/1×/2×/3× buttons scale every ingredient quantity (fraction-aware: "1 ½ cups" ×2 → "3 cups")
+- **Serving scaling** — ½×/1×/2×/3× buttons scale every ingredient quantity (fraction-aware: "1 ½ cups" ×2 → "3 cups"; ranges like "2 to 3 cloves" scale both ends)
 - **Voice control** — 🎤 button; say "next", "back", "ingredients", "read it", or "timer 5 minutes"; steps are read aloud as you advance
 - **Mise en place checklist** — tap ingredients to check them off as you gather them (per cooking session, not synced)
 - **Multi-timers, music scene, wake lock** — concurrent named timers, one-tap Sonos cooking playlist, and the screen stays awake while cooking
@@ -68,6 +68,7 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 - **Auto-generated** from your meal plan — pulls ingredients from all planned recipes for the selected date range
 - **Configurable date range** — choose "Today onwards", "Full week", or a custom start/end date so previous days' items don't bleed in
 - **Categorized** by aisle: Produce, Meat & Seafood, Dairy, Bakery, Pantry, Frozen, Beverages, Other
+- **Amounts added up** — the same ingredient from several meals is one row; amounts in the same unit are summed ("1 cup" + "2 tbsp" + "1 cup" → "2 cups + 2 tbsp"), and ranges stay ranges
 - **Checkable items** with strike-through — checked state syncs across devices in real time
 - **Grocery extras** — add one-off items that aren't tied to a recipe
 - **Staples list** — maintain a list of always-buy items that appear on every grocery run
