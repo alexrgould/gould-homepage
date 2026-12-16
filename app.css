@@ -538,8 +538,8 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
   #fridgeMode .fm-wa-ev { font-size: 14px; margin-bottom: 2px; }
   #fridgeMode .fm-fact-text { font-size: 16px; }
 }
-/* Narrow upright iPads: the chips wrap instead of pushing the header past the right edge */
-@media (max-width: 820px) { #fridgeMode .fm-top-right { min-width: 0; } #fridgeMode .fm-chips { flex-wrap: wrap; } }
+/* Upright iPads: the chips wrap instead of pushing the header past the right edge (landscape has room, so nothing wraps there) */
+#fridgeMode .fm-top-right { min-width: 0; } #fridgeMode .fm-chips { flex-wrap: wrap; }
 /* Phones: kitchen page is iPad-first, but keep it usable in a pinch */
 @media (max-width: 560px) {
   #fridgeMode { padding: 20px 16px; }

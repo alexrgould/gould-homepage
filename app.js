@@ -120,9 +120,10 @@ let _replay = null; // loaded at startup, used on the first copy from the server
 function rememberUnsynced() {
   if (!firebaseReady || !familyCode) return;
   const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
+  // Per unit: what the doc had as far as this device knew (kept from a record still waiting for its check), then this device's value
   if (_unsaved || _inFlight.length) SYNC_FIELDS.forEach(f => {
-    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f);
-    Object.keys({ ...loc, ...last, ...s }).forEach(u => { if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = _hash(last[u]); });
+    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f), held = un[f] || {};
+    Object.keys({ ...loc, ...last, ...s }).forEach(u => { if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]); });
   });
   try { if (Object.keys(un).length) LS.setItem('mp_unsynced', JSON.stringify({ code: familyCode, un })); else LS.removeItem('mp_unsynced'); } catch (e) {}
 }
@@ -131,13 +132,14 @@ function restoreUnsynced() {
 }
 // The first copy from the server after a start: send what this device couldn't get saved last time, but only
 // where the family doc still has what this device knew. If someone changed it since, theirs is newer and stays.
+// The stored copy must also still be the one that couldn't be sent (it can be older if storage was full).
 function applyReplay(remote) {
   const r = _replay, blank = emptyData(); let any = false;
   _replay = null; try { LS.removeItem('mp_unsynced'); } catch (e) {}
   Object.keys(r).forEach(f => {
     if (!SYNC_FIELDS.includes(f)) return;
     const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f));
-    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) === r[f][u]) { (_lastSynced[f] = _lastSynced[f] || {})[u] = '\u0000unsent'; any = true; } });
+    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u]) { (_lastSynced[f] = _lastSynced[f] || {})[u] = '\u0000unsent'; any = true; } });
   });
   if (any) { _unsaved = true; clearTimeout(saveTimer); saveTimer = setTimeout(saveToFirebase, 600); }
 }
@@ -190,6 +192,8 @@ async function saveToFirebase() {
   });
   if (!args.length) { if (!_inFlight.length && !_replay) try { LS.removeItem('mp_unsynced'); } catch (e) {} return true; }
   _inFlight.push(save);
+  // While edits are on record, keep the record current, so a page closed mid-save is replayed at the next start
+  if (_replay || LS.getItem('mp_unsynced')) rememberUnsynced();
   try {
     try { await docRef.update(...args, 'updatedAt', FV.serverTimestamp()); }
     catch (e) {
@@ -334,9 +338,13 @@ function startListeningNow() {
   unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot({ includeMetadataChanges: true }, doc => {
     _listenRetry = 0;
     if (!doc.exists) return;
-    if (_replay && !(doc.metadata && doc.metadata.fromCache)) applyReplay(doc.data());
-    const first = !_snapshotSeen;
-    _snapshotSeen = true;
+    // The server's settled copy: not the cached one (it can be days old), and not a cached copy with this
+    // device's own confirmed write on top (the SDK flags that as pending until the server's copy catches up)
+    const settled = !(doc.metadata && (doc.metadata.fromCache || doc.metadata.hasPendingWrites));
+    if (_replay && settled) applyReplay(doc.data());
+    // Automatic changes (expired consequences, the backup, the daily fact) wait for the settled copy
+    const first = !_snapshotSeen && settled;
+    if (settled) _snapshotSeen = true;
     // Never skip a snapshot: take the family's copy, keeping only what this device changed and
     // hasn't had confirmed yet. Re-render only if data actually changed (not on our own echo).
     if (mergeRemote(doc.data())) {
@@ -363,8 +371,12 @@ function mergeRemote(remote) {
     const mine = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending), ...Object.keys(held)])].filter(u => u in sending || u in held || (_unsaved && loc[u] !== last[u]));
     let v = r;
     if (mine.length) { if (!SYNC_MAPS.includes(f)) v = val; else { v = { ...r }; mine.forEach(k => { if (val[k] === undefined) delete v[k]; else v[k] = val[k]; }); } }
-    // Remember the doc's units, except those still being saved: a snapshot shows them as sent, not as confirmed
-    const nl = {}; Object.keys(ru).forEach(u => { if (!(u in sending)) nl[u] = ru[u]; }); Object.keys(sending).forEach(u => { if (last[u] !== undefined) nl[u] = last[u]; });
+    // Keys Firestore can't take never reach the doc, so they stay as they are on this device
+    if (SYNC_MAPS.includes(f) && data[f]) { const odd = Object.keys(data[f]).filter(k => !_okKey(k)); if (odd.length) { if (v === r) v = { ...r }; odd.forEach(k => Object.defineProperty(v, k, { value: data[f][k], enumerable: true, writable: true, configurable: true })); } }
+    // Remember the doc's units, except those still being saved (a snapshot shows them as sent, not as confirmed)
+    // and those waiting for the replay check (a cached copy may be stale): for those, keep what was known
+    const keep = { ...held, ...sending };
+    const nl = {}; Object.keys(ru).forEach(u => { if (!(u in keep)) nl[u] = ru[u]; }); Object.keys(keep).forEach(u => { if (last[u] !== undefined) nl[u] = last[u]; });
     _lastSynced[f] = nl;
     // Changed if any unit not kept from here differs from the doc's
     if (Object.keys({ ...ru, ...loc }).some(u => !mine.includes(u) && ru[u] !== loc[u])) { data[f] = v; changed = true; }
@@ -396,6 +408,7 @@ function showApp() {
 
 async function createFamily() {
   if (CFG.allowNewFamilies === false) return;
+  if (firebaseReady && navigator.onLine === false) { toast("You're offline. Connect and try again."); return; }
   familyCode = document.getElementById('newFamilyCode').textContent;
   data = emptyData();
   const nameEl = document.getElementById('newFamilyName');
@@ -707,7 +720,7 @@ function renderCalendarPicker() {
     const on = gcalSelectedIds.includes(cal.id);
     const label = cal.primary ? cal.name + ' (primary)' : cal.name;
     return `<label class="cal-check ${on ? 'on' : ''}">
-      <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleCalendar('${esc(cal.id).replace(/'/g, "\\'")}', this.checked)">
+      <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleCalendar(${jsArg(cal.id)}, this.checked)">
       <span class="cal-dot" style="background:${esc(cal.color)};"></span>
       <span class="cal-name">${esc(label)}</span>
     </label>`;
@@ -1910,7 +1923,7 @@ function renderRecipes() {
         const isOpen = openCuisineGroups[cuisine] === true; // default collapsed
         const cards = recipes.map(r => recipeCard(r, false)).join('');
         return `<div id="cg-${safeId}" class="cuisine-group${isOpen?' open':''}">
-          <div class="cuisine-group-header" onclick="toggleCuisineGroup('${esc(cuisine)}')">
+          <div class="cuisine-group-header" onclick="toggleCuisineGroup(${jsArg(cuisine)})">
             <h3>${esc(cuisine)}</h3>
             <div style="display:flex;align-items:center;gap:8px;"><span class="count">${recipes.length} recipe${recipes.length!==1?'s':''}</span><span class="chevron">▼</span></div>
           </div>
@@ -1996,7 +2009,7 @@ function showRecipeDetail(id) {
     r.ingredients.forEach((ing, idx) => {
       html += `<li style="margin-bottom:4px;font-size:15px;display:flex;align-items:center;gap:6px;">`;
       html += `<span>${esc(ing.quantity?scaleQty(ing.quantity,_detailScale)+' ':'')}${esc(ing.name)} <span style="color:var(--text-secondary);font-size:12px;">${esc(ing.category)}</span></span>`;
-      if (hasClaudeKey) html += `<button onclick="event.stopPropagation();suggestSubstitution('${esc(ing.name).replace(/'/g,"\\'")}','${esc(r.name).replace(/'/g,"\\'")}')" style="background:none;border:none;font-size:11px;color:var(--blue);cursor:pointer;padding:1px 4px;white-space:nowrap;" title="Find a swap">🔄 swap</button>`;
+      if (hasClaudeKey) html += `<button onclick="event.stopPropagation();suggestSubstitution(${jsArg(ing.name)},${jsArg(r.name)})" style="background:none;border:none;font-size:11px;color:var(--blue);cursor:pointer;padding:1px 4px;white-space:nowrap;" title="Find a swap">🔄 swap</button>`;
       html += `</li>`;
     });
     html += '</ul>';
@@ -2763,7 +2776,7 @@ No markdown, no explanation, just JSON.`;
     subs.forEach((sub, i) => {
       html += `<div style="padding:10px;background:var(--bg);border-radius:var(--radius);margin-bottom:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">`;
       html += `<div><strong style="font-size:14px;">${esc(sub.name)}</strong><div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${esc(sub.note || '')}</div></div>`;
-      html += `<button class="btn btn-sm btn-primary" onclick="applySubstitution('${esc(sub.name).replace(/'/g,"\\'")}')">Use this</button>`;
+      html += `<button class="btn btn-sm btn-primary" onclick="applySubstitution(${jsArg(sub.name)})">Use this</button>`;
       html += `</div>`;
     });
     html += `<p style="font-size:11px;color:var(--text-secondary);margin-top:8px;">Clicking "Use this" will update the recipe and your grocery list.</p>`;
@@ -3006,7 +3019,7 @@ Reply ONLY as JSON:
       if (idea.note) html += `<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">${esc(idea.note)}</div>`;
       if (idea.uses && idea.uses.length) html += `<div style="font-size:12px;margin-top:5px;">✅ Uses: ${esc(idea.uses.join(', '))}</div>`;
       if (idea.missing && idea.missing.length) {
-        html += `<div style="font-size:12px;margin-top:2px;">🛒 Missing: ${esc(idea.missing.join(', '))} <button onclick='addMissingToGrocery(${JSON.stringify(idea.missing).replace(/'/g, "\\'")})' style="background:none;border:none;color:var(--blue);font-size:11px;cursor:pointer;">+ add to list</button></div>`;
+        html += `<div style="font-size:12px;margin-top:2px;">🛒 Missing: ${esc(idea.missing.join(', '))} <button onclick="addMissingToGrocery(${escAttr(JSON.stringify(idea.missing))})" style="background:none;border:none;color:var(--blue);font-size:11px;cursor:pointer;">+ add to list</button></div>`;
       }
       html += `</div>`;
     });
@@ -5177,7 +5190,7 @@ function renderFridgeMode() {
   document.getElementById('fridgeMode').classList.toggle('fm-nocal', !calOn);
   document.getElementById('fmGrid').innerHTML = `
     <div class="fm-card fm-dinner"><div class="fm-dinner-body"><div class="fm-dinner-main"><h4>${dinnerLabel}</h4>${dinnerMain}</div>${dinnerActions ? '<div class="fm-dinner-actions">' + dinnerActions + '</div>' : ''}</div></div>
-    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.noFact && calOn && todaysAll.length > 1 ? ' fm-fact-off' : ''}" id="fmFactSlot">${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
+    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.noFact && calOn && todaysAll.length > 1 ? ' fm-fact-off' : ''}" id="fmFactSlot"${_fridgeFactText ? ` data-t="${escAttr(_fridgeFactText)}"` : ''}>${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
     <div class="fm-card fm-weekdin"><h4>Dinners this week</h4><div class="fm-wd-row">${weekHtml}</div></div>
     <div class="fm-card fm-grocery"><h4>Add to grocery</h4>
       <div class="fm-add-row">
@@ -5957,7 +5970,7 @@ function renderSonosControls(target) {
     </div>`;
   if (_sonosFavorites.length) {
     html += '<h4 style="font-size:12px;text-transform:uppercase;color:var(--text-secondary);letter-spacing:.5px;margin:14px 0 8px;">Favorites</h4><div style="display:flex;flex-direction:column;gap:6px;">' +
-      _sonosFavorites.map(f => `<button class="btn btn-secondary btn-sm" style="text-align:left;justify-content:flex-start;" onclick="sonosFavorite('${esc(f.id).replace(/'/g,"\\'")}')">▶ ${esc(f.name)}</button>`).join('') + '</div>';
+      _sonosFavorites.map(f => `<button class="btn btn-secondary btn-sm" style="text-align:left;justify-content:flex-start;" onclick="sonosFavorite(${jsArg(f.id)})">▶ ${esc(f.name)}</button>`).join('') + '</div>';
   }
   el.innerHTML = html;
 }
