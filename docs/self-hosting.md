@@ -119,8 +119,10 @@ Notes:
 
 Alex's repo publishes two sites: his family's at `/` and a friends copy at `/friends/` that uses his Firebase and Worker. You only want one.
 
-1. Open `.github/workflows/pages.yml`. In the "Assemble personal and friends sites" step, change `mkdir -p _site/friends` to `mkdir -p _site`, and delete the four lines that start with `cp`. Keep the indentation of the remaining lines exactly as it was.
+1. Open `.github/workflows/pages.yml`. In the "Assemble personal and friends sites" step, change `mkdir -p _site/friends` to `mkdir -p _site`, and delete the four lines that start with `cp`. Keep the indentation of the remaining lines exactly as it was. You can also change the comment lines at the top of the file, which still say it publishes two sites.
 2. Leave `config.friends.js`, `manifest.friends.json`, `kitchen-manifest.friends.json` and the `docs/` files where they are. After step 1 nothing builds a friends site from them, and keeping them avoids conflicts each time you pull in Alex's changes (section 13). They get copied to your site as plain files, which is harmless; nothing in them is secret.
+
+Everything in your repo is published on your site, not only the app. Don't commit pages you only need once (see section 6).
 
 ### 2c. App names on the home screen
 
@@ -132,7 +134,14 @@ Android uses these names when installing. iPhones and iPads suggest their own: y
 
 ### 2d. Optional tidying
 
-- `README.md` and `CLAUDE.md` start with "Gould Family Homepage", and both describe Alex's friends site. Edit those parts if you like. If you'll use an AI coding assistant, at least remove the `CLAUDE.md` lines about the friends site, `config.friends.js` and "both config files", since assistants follow that file.
+- `README.md` and `CLAUDE.md` start with "Gould Family Homepage", and both describe Alex's friends site. Edit those parts if you like. If you'll use an AI coding assistant, change `CLAUDE.md`, since assistants follow it. In `CLAUDE.md`:
+  - Replace the paragraph that starts "One codebase, two sites" with: `One site for one family. config.js holds everything specific to it. .github/workflows/pages.yml publishes it on every push to main. config.friends.js and the *.friends.json manifests come from the upstream repo and are not used here; leave them in place so upstream merges stay clean.`
+  - In the `config.js` bullet, delete everything from "`config.friends.js` is the friends site's version" to the end of that bullet.
+  - In the `app.js` bullet, change "shared by both pages and both sites" to "shared by both pages".
+  - Change "Add a key to both config files instead." to "Add a key to config.js instead."
+  - Delete "Check changes with the friends config too." and "To try the friends site, serve a copy with `config.friends.js` copied over `config.js`."
+  - Change "Merging to `main` deploys both sites." to "Merging to `main` deploys the site."
+  - If you add script files of your own (section 13, "Your own changes"), list them under Files and say which app functions each one replaces.
 - In `firestore.rules`, you can delete the `friendFamilies` block (section 3).
 
 Commit your changes. Nothing is published yet.
@@ -180,17 +189,19 @@ From now on, every commit to `main` republishes the site.
 5. Your partner does steps 1 and 2 on their phone, then enters the code under Join existing family.
 6. Kitchen iPad: open `https://YOURNAME.github.io/REPO/kitchen.html` in Safari, add it to the home screen and open it from there. The first time, it says the device isn't connected yet: tap Open the main app, join with your family code, then Settings -> Kitchen Display -> Open Kitchen Page. After that the Kitchen app opens straight to the display.
 
-Once everyone has joined, set `allowNewFamilies: false` in `config.js` and commit. The setup screen then only offers Join. Do this especially if you use family-wide AI (section 10, option B): otherwise anyone who finds your address can start a family and use AI on your key. It only hides a button, so keep the spend limit too.
+Once everyone has joined, set `allowNewFamilies: false` in `config.js` and commit. The setup screen then only offers Join. Do this even if you don't use AI: otherwise anyone who finds your address can start a family in your Firebase and use your Worker. It matters most with family-wide AI (section 10, option B), where they'd be using your key. It only hides a button, so keep the spend limit too.
 
 You now have the full app with syncing. Settings -> Backups keeps 14 daily copies of your family's data; Restore replaces the data on every device.
 
 ## 6. Bring your family over from Alex's site
 
-If your family already uses Alex's friends site, you can copy your recipes, plan, staples, kids, ratings and history across. Do this on a computer, because it uses the browser's developer console.
+If your family already uses Alex's friends site, you can copy your recipes, plan, staples, kids, ratings and history across. Do this on a computer, because it uses the browser's developer console. It takes about ten minutes, once.
+
+Don't build a web page that does the copy for you. Anything in your repo is published on your site, a page that writes to your Firebase stays usable by anyone who finds it, and running it again later would put the old copy back over everything you've changed since.
 
 Opening the console: Chrome or Edge, Cmd+Option+J on a Mac or Ctrl+Shift+J on Windows. Firefox, Cmd+Option+K or Ctrl+Shift+K. Safari, turn on Settings -> Advanced -> Show features for web developers, then Develop -> Show JavaScript Console. The first time, Chrome, Edge and Firefox block pasting: type `allow pasting`, press Enter, then paste. When a line prints `undefined`, that's normal.
 
-1. Copy the data out. Open `https://alexrgould.github.io/gould-homepage/friends/` on the computer and join with your current family code. Open the console, paste this line and press Enter:
+1. Copy the data out. Open `https://alexrgould.github.io/gould-homepage/friends/` on the computer and join with your current family code. Write that code down; you need it in step 4. Open the console, paste this line and press Enter:
 
    ```js
    copy(JSON.stringify(Object.fromEntries(SYNC_FIELDS.map(f => [f, data[f]]))))
@@ -198,16 +209,16 @@ Opening the console: Chrome or Edge, Cmd+Option+J on a Mac or Ctrl+Shift+J on Wi
 
    Your family's data is now on the clipboard. Paste it into a plain text file (in TextEdit, Format -> Make Plain Text first) and save it as a backup.
 
-2. Put it into your site. Open `https://YOURNAME.github.io/REPO/` on the same computer, start your new family (section 5, step 3) or join it, open the console again, paste this and press Enter:
+2. Put it into your site. Open `https://YOURNAME.github.io/REPO/` on the same computer. Start your new family (section 5, step 3), or join it if you already started it in section 5. Its code is new; use it from now on. Don't try to keep your old code: Alex's Firebase still holds the old copy under it, and the code is the only lock. This step replaces everything in the new family, on every device, the way Restore in Settings -> Backups does, so do it before you add anything there. Open the console again, paste this and press Enter:
 
    ```js
-   (async () => { const b = JSON.parse(prompt('Paste the copied family data')); SYNC_FIELDS.forEach(f => { if (b[f] !== undefined) data[f] = b[f]; }); if (data.settings) delete data.settings.aiWorkerUrl; persistLocal(); await saveToFirebase(); location.reload(); })()
+   (async () => { const s = prompt('Paste the copied family data'); if (!s) return; const b = JSON.parse(s); if (b.settings) delete b.settings.aiWorkerUrl; if (await replaceFamilyData(b)) location.reload(); else alert("Couldn't save. Fix section 3, then run this again with the data from your backup file."); })()
    ```
 
-   Paste the data into the box that appears and click OK. The page saves and reloads with your recipes and plan. If it says "Couldn't save to the family database", fix section 3 and run step 2 again, pasting from your backup file.
+   Paste the data into the box that appears and click OK. The page saves and reloads with your recipes and plan. Your family name comes across from Alex's site too; change it in Settings -> Family if you like. If a box says "Couldn't save", Firebase refused the save: fix section 3, then run step 2 again, pasting from your backup file.
 
-3. On each phone and the kitchen iPad, delete the old home screen icon for Alex's friends site, set up your site as in section 5, and join your new family code. Each device's own settings (weather town, Calendar, Sonos, AI key, kitchen display options) start fresh on the new site.
-4. Tell Alex when you've moved, so he can delete your old family from his Firebase.
+3. Move every device the same day. On each phone and the kitchen iPad: if you pasted an AI key on Alex's site, clear it in Settings -> Claude AI first. Then delete the old home screen icon for Alex's site, set up your site as in section 5, and join with your new code. A device left on Alex's site keeps editing the old copy, and those changes never reach your site. Each device's own settings (weather town, Calendar, Sonos, AI key, kitchen display options) start fresh on the new site.
+4. Send Alex your old family code (the one from his site, not your new one) and tell him you've moved. He deletes the old copy and its backups from his Firebase. Until he does, anyone with the old code can still open the old copy on his site.
 
 ## 7. The Worker
 
@@ -335,13 +346,25 @@ Optional, and only with option B above. The kitchen display can read the kids' f
 
 ### Rules that matter
 
-- Bump the version with every code change. In `sw.js`, raise the number in `CACHE_NAME = SITE + 'meal-planner-vN'` by one, and change `APP_VERSION = 'vN'` near the bottom of `app.js` to match. Without this, phones can keep an old copy. Settings -> Sync shows which version a device has. Setup edits to `config.js` (sections 2 to 11) don't need a bump.
+- Bump the version with every code change, whichever file you changed. In `sw.js`, raise the number in `CACHE_NAME = SITE + 'meal-planner-vN'` by one, and change `APP_VERSION = 'vN'` near the bottom of `app.js` to the same number, even if you didn't otherwise touch `app.js`. Without the `sw.js` change, phones can keep an old copy. Without the `app.js` change, Settings -> Sync shows the wrong version. Setup edits to `config.js` (sections 2 to 11) don't need a bump.
 - If you add a new file the app needs, add it to `ASSETS` in `sw.js`.
 - Keep family-specific values in `config.js`, not in `app.js` or the HTML.
 - Secrets go on the Worker, never in the repo. The repo is public.
 - After changing the Worker file, paste it into Cloudflare again (Edit code -> Deploy). Committing it doesn't deploy it. The same goes for `firestore.rules` and the Firebase console.
 - If you change how the app calls Claude (a new model name, tools, a new kind of content), widen the check in the Worker's AI route too, or the Worker answers "This Worker only forwards the app's own requests".
 - Ignore the app's own "Worker setup instructions" link in Settings -> Claude AI. It describes an older AI-only Worker. Use `workers/family-worker.js` (section 7).
+
+### Your own changes
+
+You can edit `app.js` and `app.css` directly, or keep your changes in a file of your own that loads after `app.js` and replaces or wraps the app's functions. A file of your own rarely conflicts when you pull in Alex's changes. But it can stop working without any error when Alex renames, removes or rewrites the functions or page parts it relies on. If you go that way:
+
+- Load it in each page that needs it, right after `<script src="app.js"></script>` in `index.html` and/or `kitchen.html`.
+- Add it to `ASSETS` in `sw.js`, or that page won't have it when opened offline after an update.
+- Bump the version (above).
+- Start the file with a comment that says what it changes and which app functions it replaces, so you can check them after each update.
+- Before each update from Alex, look through what changed for anything your file touches (Sync fork -> Compare shows it). After the update, check it as described under "After syncing" at the end of "Getting Alex's improvements" below.
+
+Drop a file of your own once Alex's version does the same job: delete the file and its `<script>` lines. This matters most for files that replace how the app syncs, plays sounds or lays out the kitchen display. Never keep an old sync replacement on top of a newer app. Each one decides what to save in its own way, and together they can lose edits that either one alone would keep.
 
 ### Try changes on your computer
 
@@ -362,19 +385,25 @@ Commit to `main`, wait for the green check under Actions, then close and reopen 
 
 ### Getting Alex's improvements
 
-On your repo's main page, click Sync fork -> Update branch. If GitHub reports conflicts, never click Discard commits: that throws away your own changes, including `config.js`. Click Open pull request instead, and keep your version of the files you changed on purpose (`config.js`, the manifests, `pages.yml`), copying in any new settings Alex added to his `config.js`. If GitHub says the conflicts are too complex for the web editor, use your computer:
+On your repo's main page, click Sync fork -> Update branch. If GitHub reports conflicts, never click Discard commits: that throws away your own changes, including `config.js`. Click Open pull request instead, and keep your version of the files you changed on purpose (`config.js`, the manifests, `pages.yml`, your own `<script>` lines), copying in any new settings Alex added to his `config.js`.
+
+After every update from Alex, set `CACHE_NAME` in `sw.js` and `APP_VERSION` in `app.js` to the same number, one above both yours and Alex's, even if neither line shows a conflict. If your last number happens to match Alex's new one, both lines merge without a conflict and phones keep the old copy.
+
+If GitHub says the conflicts are too complex for the web editor, use your computer:
 
 ```bash
 git remote add upstream https://github.com/alexrgould/gould-homepage.git   # once
 git fetch upstream
 git merge upstream/main        # add --allow-unrelated-histories the first time if you didn't fork
-# fix any conflicts: keep your config.js, manifests and pages.yml;
-# for version lines in sw.js and app.js, use a number above both
+# fix any conflicts: keep your config.js, manifests, pages.yml and your <script> lines;
+# set CACHE_NAME in sw.js and APP_VERSION in app.js to the same number, one above both
 git commit
 git push
 ```
 
-After syncing, check whether `workers/family-worker.js` or `firestore.rules` changed. If they did, paste them into Cloudflare or Firebase again.
+After syncing:
+- Check whether `workers/family-worker.js` or `firestore.rules` changed. If they did, paste them into Cloudflare or Firebase again.
+- If you have files of your own (above), check them against what changed, and drop any that Alex's version now covers. Then open the main app and the kitchen page, in landscape and portrait, and look for anything missing or squeezed.
 
 ## 14. Troubleshooting
 
@@ -405,6 +434,8 @@ After syncing, check whether `workers/family-worker.js` or `firestore.rules` cha
 | AI: "This Worker only forwards the app's own requests" | You changed how the app calls Claude. Widen the check in the Worker and paste it into Cloudflare again (section 13). |
 | Recipe import: "No structured recipe data found" | The page has no standard recipe data, or the site blocked the request. Add it by hand, or try the recipe's printable page. |
 | Changes don't show up | Close and reopen the app twice. Check Settings -> Sync for the version, and that you bumped it (section 13). |
+| Settings -> Sync shows an older version than the number in `sw.js` | `APP_VERSION` in `app.js` wasn't bumped to match (section 13). Set both to the same number. |
+| After pulling in Alex's changes, part of the main app or the kitchen display is missing, squeezed or out of date, with no error | A file of your own still changes something Alex's new version now does differently. Take its `<script>` line out of `index.html` or `kitchen.html` and check again (section 13, "Your own changes"). |
 | The kitchen iPad shows "This device isn't connected" | It's a separate home screen app with its own storage. Tap Open the main app and join (section 5, step 6). |
 
 To check the Worker, open its address in a browser (section 7, "Check it").

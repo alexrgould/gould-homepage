@@ -347,28 +347,57 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 #fridgeMode .fm-greeting { font-family: var(--serif); font-size: 24px; font-style: italic; color: var(--accent); }
 #fridgeMode .fm-clock { font-family: var(--serif); font-size: 84px; font-weight: 600; letter-spacing: -2px; line-height: 1; margin-top: 2px; }
 #fridgeMode .fm-date { font-size: 22px; color: var(--text-secondary); margin-top: 6px; }
+#fridgeMode .fm-time { flex-shrink: 0; }
+#fridgeMode .fm-top-right { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+#fridgeMode .fm-chips { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: nowrap; }
+#fridgeMode .fm-clock, #fridgeMode .fm-app-chip { white-space: nowrap; }
 #fridgeMode .fm-weather-hero { display: flex; align-items: center; gap: 18px; text-align: right; }
 #fridgeMode .fm-wh-temp { font-family: var(--serif); font-size: 60px; font-weight: 600; line-height: 1; }
-#fridgeMode .fm-wh-cond { font-size: 19px; color: var(--text-secondary); margin-top: 4px; }
-#fridgeMode .fm-wh-hl { font-size: 17px; color: var(--text-secondary); }
+#fridgeMode .fm-wh-cond { font-size: 18px; color: var(--text-secondary); margin-top: 4px; }
 #fridgeMode .fm-forecast { display: flex; gap: 14px; margin: 26px 0; }
 #fridgeMode .fm-fc { flex: 1; background: var(--surface); border: 1px solid var(--glass-border); border-radius: 16px; padding: 14px 10px; text-align: center; }
 #fridgeMode .fm-fc-day { font-size: 15px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .5px; }
-#fridgeMode .fm-fc-hl { font-size: 18px; font-weight: 600; margin-top: 6px; }
+#fridgeMode .fm-fc-hl { font-size: 18px; font-weight: 600; }
+#fridgeMode .fm-fc-ic { display: flex; justify-content: center; }
+@media (min-width: 561px) {
+  #fridgeMode .fm-fc { display: grid; grid-template-columns: auto auto; justify-content: center; align-items: center; column-gap: 8px; }
+  #fridgeMode .fm-fc-day { grid-column: 1 / -1; }
+}
 #fridgeMode .fm-fc-lo { color: var(--text-secondary); font-weight: 400; }
-#fridgeMode .fm-grid { flex: 1; display: grid; grid-template-columns: 1.5fr 1fr; grid-template-rows: 1fr 1fr; gap: 18px; }
+#fridgeMode .fm-grid { flex: 1; display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "dinner today" "week grocery"; gap: 16px; }
+#fridgeMode .fm-dinner { grid-area: dinner; } #fridgeMode .fm-today { grid-area: today; }
+#fridgeMode .fm-weekdin { grid-area: week; } #fridgeMode .fm-grocery { grid-area: grocery; }
 #fridgeMode .fm-card { background: var(--surface); border: 1px solid var(--glass-border); border-radius: 18px; padding: 22px 24px; display: flex; flex-direction: column; }
 #fridgeMode .fm-card h4 { font-size: 14px; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 12px; letter-spacing: 1px; }
-#fridgeMode .fm-dinner { grid-row: 1 / 3; background: linear-gradient(140deg, #fdf0ea, #f8e4d8); border-color: #f0d5c5; justify-content: flex-start; }
+#fridgeMode .fm-dinner { background: linear-gradient(140deg, #fdf0ea, #f8e4d8); border-color: #f0d5c5; justify-content: flex-start; }
+#fridgeMode .fm-dinner-body { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+#fridgeMode .fm-dinner-main { min-width: 0; }
+#fridgeMode .fm-dinner-actions { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; }
+#fridgeMode .fm-dinner-actions .fm-cook-btn { margin-top: 0; align-self: stretch; }
+#fridgeMode .fm-dinner-actions button { white-space: nowrap; }
+#fridgeMode .fm-recipe-btn { background: rgba(255,255,255,0.7); color: var(--accent); border: 1px solid rgba(196,93,44,0.3); border-radius: 999px; padding: 11px 22px; font-size: 16px; font-weight: 600; }
 #fridgeMode .fm-dinner h4 { color: var(--accent); }
 #fridgeMode .fm-dish { font-family: var(--serif); font-size: 42px; font-weight: 600; line-height: 1.1; }
 #fridgeMode .fm-dish-sub { font-size: 18px; color: var(--text-secondary); margin-top: 10px; }
 #fridgeMode .fm-dish-meta { font-size: 18px; color: var(--accent); margin-top: 10px; }
 #fridgeMode .fm-cook-btn { margin-top: auto; align-self: flex-start; background: var(--accent); color: #fff; border: none; border-radius: 999px; padding: 13px 24px; font-size: 17px; font-weight: 600; }
-#fridgeMode .fm-fact { margin-top: 18px; background: rgba(124,92,191,0.10); border: 1px solid rgba(124,92,191,0.22); border-radius: 16px; padding: 16px 20px; }
-#fridgeMode .fm-fact h4 { font-size: 13px; text-transform: uppercase; letter-spacing: 1px; color: var(--purple); margin-bottom: 6px; }
-#fridgeMode .fm-fact-text { font-size: 20px; line-height: 1.45; }
-#fridgeMode .fm-speak { flex-shrink: 0; background: rgba(124,92,191,0.14); color: var(--purple); border: 1px solid rgba(124,92,191,0.3); border-radius: 999px; padding: 8px 16px; font-size: 15px; font-weight: 600; }
+/* Today card: the day's events, with the kids' fact at the bottom */
+#fridgeMode .fm-today .fm-list { font-size: 19px; line-height: 1.7; margin-bottom: 12px; }
+#fridgeMode .fm-today .fm-past { opacity: .45; }
+#fridgeMode .fm-more { font-size: 14px; color: var(--text-secondary); }
+#fridgeMode .fm-today-fact { margin-top: auto; padding-top: 12px; border-top: 1px solid rgba(124,92,191,0.2); }
+#fridgeMode .fm-today-fact:empty { display: none; }
+#fridgeMode .fm-fact-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+#fridgeMode .fm-today-fact h5 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: var(--purple); margin: 0; }
+#fridgeMode .fm-fact-text { font-size: 18px; line-height: 1.4; margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+#fridgeMode .fm-fact-tight .fm-fact-text { -webkit-line-clamp: 2; }
+#fridgeMode .fm-today-fact.fm-fact-off { display: none; }
+/* No calendar: the Today card becomes a big kids' fact card */
+#fridgeMode.fm-nocal .fm-today-fact { margin-top: 0; padding-top: 0; border-top: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; }
+#fridgeMode.fm-nocal .fm-today-fact h5 { font-size: 14px; }
+#fridgeMode.fm-nocal .fm-fact-text { font-family: var(--serif); font-size: 26px; line-height: 1.35; -webkit-line-clamp: 6; margin-top: 12px; }
+#fridgeMode.fm-nocal .fm-dish { font-size: 44px; }
+#fridgeMode .fm-speak { flex-shrink: 0; background: rgba(124,92,191,0.14); color: var(--purple); border: 1px solid rgba(124,92,191,0.3); border-radius: 999px; padding: 8px 14px; min-height: 36px; font-size: 14px; font-weight: 600; }
 #fridgeMode .fm-big { font-size: 30px; font-weight: 600; }
 #fridgeMode .fm-add-row { display: flex; gap: 10px; }
 #fridgeMode .fm-add-row input { flex: 1; min-width: 0; padding: 14px 16px; border: 1px solid var(--glass-border); border-radius: 14px; font-size: 19px; background: #fff; }
@@ -378,14 +407,67 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 #fridgeMode .fm-chip { background: var(--green-light); color: var(--green); border-radius: 999px; padding: 6px 14px; font-size: 16px; font-weight: 600; }
 #fridgeMode .fm-hint { font-size: 16px; color: var(--text-secondary); }
 #fridgeMode .fm-list { font-size: 20px; line-height: 1.85; overflow: hidden; }
+#fridgeMode .fm-exit + .fm-top { padding-right: 44px; } /* in-app copy: keep × off the weather */
 #fridgeMode .fm-exit { position: absolute; top: 18px; right: 20px; background: none; border: none; font-size: 28px; color: var(--text-secondary); padding: 8px; z-index: 1; }
 
-/* Rotating cards: gentle crossfade when a card cycles in */
-@keyframes fmCardIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-#fridgeMode .fm-card-in { animation: fmCardIn .9s ease both; }
-#fridgeMode .fm-week-row { display: flex; justify-content: space-between; gap: 12px; font-size: 19px; line-height: 1.9; }
-#fridgeMode .fm-week-day { color: var(--text-secondary); font-weight: 600; min-width: 52px; }
-#fridgeMode .fm-week-dish { flex: 1; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Dinners this week: tappable tiles that open the recipe sheet */
+#fridgeMode .fm-wd-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+#fridgeMode .fm-wd { text-align: left; background: rgba(255,255,255,0.6); border: 1px solid var(--border); border-radius: 14px; padding: 10px 14px; font: inherit; color: inherit; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* Planned nights get a warm tint mixed from the theme accent (older Safari without color-mix keeps --accent-light); empty nights stay plain */
+#fridgeMode button.fm-wd { cursor: pointer; background: var(--accent-light); border-color: rgba(196,93,44,0.28); -webkit-tap-highlight-color: transparent; transition: transform .12s ease, background-color .12s ease; }
+#fridgeMode button.fm-wd:active { background: #f8e4d8; transform: scale(.97); }
+#fridgeMode button.fm-wd .fm-wd-day { color: var(--text); } /* keeps small labels readable on the tint */
+#fridgeMode button.fm-wd .fm-wd-tag { color: var(--accent-hover); }
+/* A declaration with var() can't fall back to an earlier one (it fails when computed), so the mixed tints sit
+   behind @supports and Safari before 16.2 keeps the plain ones above */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  #fridgeMode button.fm-wd { background: color-mix(in srgb, var(--accent) 8%, var(--bg)); border-color: color-mix(in srgb, var(--accent) 16%, var(--bg)); }
+  #fridgeMode button.fm-wd:active { background: color-mix(in srgb, var(--accent) 14%, var(--bg)); }
+  #fridgeMode button.fm-wd .fm-wd-day { color: color-mix(in srgb, var(--text-secondary) 75%, var(--text)); }
+  #fridgeMode button.fm-wd .fm-wd-tag { color: color-mix(in srgb, var(--accent-hover) 85%, var(--text)); }
+}
+#fridgeMode .fm-wd-day { font-size: 13px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--text-secondary); }
+#fridgeMode .fm-wd-dish { font-family: var(--serif); font-size: 19px; font-weight: 600; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#fridgeMode .fm-wd-tag { font-size: 13px; color: var(--accent); font-weight: 600; }
+#fridgeMode .fm-wd-empty .fm-wd-dish { color: var(--text-secondary); font-weight: 400; }
+/* The week ahead: the next seven days of calendar events */
+#fridgeMode .fm-weekahead { margin-top: 16px; }
+#fridgeMode .fm-weekahead h4 { font-size: 14px; text-transform: uppercase; color: var(--text-secondary); letter-spacing: 1px; margin-bottom: 10px; }
+#fridgeMode .fm-wa-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+#fridgeMode .fm-wa-day { background: var(--surface); border: 1px solid var(--glass-border); border-radius: 14px; padding: 10px 12px; min-height: 96px; min-width: 0; }
+#fridgeMode .fm-wa-label { font-size: 13px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--text-secondary); text-align: center; margin-bottom: 6px; }
+#fridgeMode .fm-wa-tomorrow { border: 2px solid var(--accent); }
+#fridgeMode .fm-wa-tomorrow .fm-wa-label { color: var(--accent); }
+#fridgeMode .fm-wa-ev { font-size: 15px; line-height: 1.3; margin-bottom: 4px; overflow-wrap: anywhere; }
+#fridgeMode .fm-wa-none { text-align: center; color: var(--text-secondary); }
+
+/* Recipe sheet over the kitchen display (tap a dinner) */
+#fmRecipe { display: none; position: fixed; inset: 0; z-index: 2650; background: var(--bg); padding: 0 44px 44px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+#fmRecipe.open { display: block; }
+#fmRecipe .fmap-top { position: sticky; top: 0; z-index: 1; background: var(--bg); max-width: 1040px; margin: 0 auto 8px; padding: 16px 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+#fmRecipe .fmap-back { background: var(--surface); border: 1px solid var(--glass-border); border-radius: 999px; padding: 10px 18px; min-height: 44px; font-size: 17px; color: var(--text); font-weight: 600; white-space: nowrap; }
+#fmRecipe .fmap-title { flex: 1; text-align: center; font-family: var(--serif); font-size: 22px; font-weight: 600; color: var(--accent); }
+#fmRecipe .fmr-spacer { width: 120px; }
+#fmRecipe .fmap-top .fm-cook-btn { white-space: nowrap; }
+#fmRecipe .fmr-body { max-width: 1040px; margin: 0 auto; }
+#fmRecipe .fmr-head { margin-bottom: 22px; }
+#fmRecipe .fmr-name { font-family: var(--serif); font-size: 44px; font-weight: 600; line-height: 1.1; }
+#fmRecipe .fmr-meta { font-size: 18px; color: var(--text-secondary); margin-top: 8px; }
+#fmRecipe .fmr-actions { display: flex; align-items: center; gap: 18px; margin-top: 16px; flex-wrap: wrap; }
+#fmRecipe .fm-cook-btn { background: var(--accent); color: #fff; border: none; border-radius: 999px; padding: 13px 26px; font-size: 18px; font-weight: 600; }
+#fmRecipe .fmr-link { color: var(--accent); font-weight: 600; font-size: 16px; text-decoration: none; }
+#fmRecipe .fmr-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 20px; align-items: start; }
+#fmRecipe .fmr-col { background: var(--surface); border: 1px solid var(--glass-border); border-radius: 18px; padding: 18px 22px; }
+#fmRecipe .fmr-col h4 { font-size: 14px; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); margin-bottom: 10px; }
+#fmRecipe .fmr-ingr { list-style: none; padding: 0; margin: 0; font-size: 19px; }
+#fmRecipe .fmr-ingr li { padding: 6px 0 6px 1.1em; text-indent: -1.1em; border-bottom: 1px solid var(--border); line-height: 1.4; }
+#fmRecipe .fmr-ingr li:last-child { border-bottom: 0; }
+#fmRecipe .fmr-steps { margin: 0; padding-left: 30px; font-size: 20px; line-height: 1.5; }
+#fmRecipe .fmr-steps li { margin-bottom: 14px; padding-left: 4px; }
+#fmRecipe .fmr-steps li::marker { color: var(--accent); font-weight: 700; }
+#fmRecipe .fmr-none, #fmRecipe p { font-size: 17px; line-height: 1.5; }
+#fmRecipe .fmr-none { color: var(--text-secondary); }
+@media (max-width: 820px) { #fmRecipe { padding: 0 24px 24px; } #fmRecipe .fmr-cols { grid-template-columns: minmax(0, 1fr); } #fmRecipe .fmr-name { font-size: 34px; } }
 
 /* Ambient screensaver: dark, minimal, drifting — protects the iPad panel */
 #fmAmbient { display: none; position: fixed; inset: 0; z-index: 2700; background: #0b0b0f; cursor: pointer; opacity: 0; transition: opacity 1.6s ease; overflow: hidden; }
@@ -399,21 +481,67 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 @media (max-width: 820px) {
   #fridgeMode { padding: 24px; }
   #fridgeMode .fm-clock { font-size: 60px; }
-  #fridgeMode .fm-grid { grid-template-columns: 1fr; grid-template-rows: none; flex: none; }
-  #fridgeMode .fm-dinner { grid-row: auto; }
+  #fridgeMode .fm-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "dinner dinner" "today grocery" "week week"; flex: none; }
+  #fridgeMode .fm-weather-hero svg { width: 72px !important; height: 72px !important; }
+  #fridgeMode .fm-forecast { margin: 16px 0; }
+  #fridgeMode .fm-grid { gap: 12px; }
+  #fridgeMode .fm-card { padding: 16px 20px; }
+  #fridgeMode .fm-weekahead { margin-top: 12px; }
+  #fridgeMode .fm-fc { padding: 6px 8px; }
+  #fridgeMode .fm-fc svg { width: 40px !important; height: 40px !important; }
+  #fridgeMode .fm-wa-row { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  #fridgeMode .fm-wa-day { grid-column: span 3; min-height: 80px; }
+  #fridgeMode .fm-wa-day:nth-child(n+5) { grid-column: span 4; }
 }
 /* Sideways iPad (~820px tall): tighten spacing so everything fits without scrolling */
 @media (orientation: landscape) and (max-height: 900px) {
-  #fridgeMode { padding: 26px 36px; }
-  #fridgeMode .fm-clock { font-size: 68px; }
-  #fridgeMode .fm-forecast { margin: 14px 0; }
-  #fridgeMode .fm-fc { padding: 8px 10px; }
-  #fridgeMode .fm-fc > div[style*="margin:8px"] { margin: 2px 0 !important; }
-  #fridgeMode .fm-card { padding: 16px 20px; }
-  #fridgeMode .fm-dish { font-size: 36px; }
-  #fridgeMode .fm-fact { margin-top: 14px; padding: 12px 18px; }
-  #fridgeMode .fm-fact-text { font-size: 18px; }
+  #fridgeMode { padding: 22px 34px; }
+  #fridgeMode .fm-greeting { font-size: 21px; }
+  #fridgeMode .fm-clock { font-size: 64px; }
+  #fridgeMode .fm-date { font-size: 19px; margin-top: 4px; }
+  #fridgeMode .fm-weather-hero svg { width: 72px !important; height: 72px !important; }
+  #fridgeMode .fm-wh-temp { font-size: 50px; }
+  #fridgeMode .fm-wh-cond { font-size: 17px; }
+  #fridgeMode .fm-top-right { gap: 8px; }
+  #fridgeMode .fm-app-chip { padding: 6px 14px; font-size: 15px; }
+  #fridgeMode .fm-forecast { margin: 12px 0; gap: 12px; }
+  #fridgeMode .fm-fc { padding: 4px 10px; }
+  #fridgeMode .fm-fc-day { font-size: 13px; }
+  #fridgeMode .fm-fc svg { width: 40px !important; height: 40px !important; }
+  #fridgeMode .fm-fc-hl { font-size: 18px; }
+  #fridgeMode .fm-grid { gap: 12px; }
+  #fridgeMode .fm-card { padding: 14px 18px; }
+  #fridgeMode .fm-card h4 { margin-bottom: 8px; font-size: 13px; }
+  #fridgeMode .fm-dish { font-size: 34px; }
+  #fridgeMode .fm-today .fm-list { font-size: 17px; line-height: 1.6; }
+  #fridgeMode .fm-add-row input { padding: 10px 14px; font-size: 17px; }
+  #fridgeMode .fm-wd { padding: 8px 12px; }
+  #fridgeMode .fm-wd-dish { font-size: 17px; }
+  #fridgeMode .fm-fact-text { font-size: 17px; line-height: 1.35; margin-top: 4px; -webkit-line-clamp: 3; }
+  #fridgeMode .fm-today-fact { padding-top: 8px; }
+  #fridgeMode .fm-weekahead { margin-top: 12px; }
+  #fridgeMode .fm-weekahead h4 { font-size: 13px; margin-bottom: 8px; }
+  #fridgeMode .fm-wa-day { min-height: 80px; padding: 8px 10px; }
 }
+/* Shorter sideways iPads (about 768px tall): tighten one more step */
+@media (orientation: landscape) and (max-height: 790px) {
+  #fridgeMode { padding: 18px 30px; }
+  #fridgeMode .fm-greeting { font-size: 19px; }
+  #fridgeMode .fm-clock { font-size: 54px; }
+  #fridgeMode .fm-date { font-size: 17px; }
+  #fridgeMode .fm-weather-hero svg { width: 58px !important; height: 58px !important; }
+  #fridgeMode .fm-wh-temp { font-size: 42px; }
+  #fridgeMode .fm-forecast { margin: 10px 0; }
+  #fridgeMode .fm-card { padding: 12px 16px; }
+  #fridgeMode .fm-dish { font-size: 30px; }
+  #fridgeMode .fm-wa-day { min-height: 68px; }
+  #fridgeMode .fm-wa-ev { font-size: 14px; margin-bottom: 2px; }
+  #fridgeMode .fm-fact-text { font-size: 16px; }
+}
+/* Upright iPads: the chips wrap instead of pushing the header past the right edge (landscape has room, so nothing wraps there) */
+#fridgeMode .fm-top-right { min-width: 0; } #fridgeMode .fm-chips { flex-wrap: wrap; }
+/* 11-inch iPad upright: the seven week-ahead days are narrow there, so the day labels shrink to fit "Tomorrow" */
+@media (min-width: 821px) and (max-width: 900px) { #fridgeMode .fm-wa-label { font-size: 11px; letter-spacing: 0; } }
 /* Phones: kitchen page is iPad-first, but keep it usable in a pinch */
 @media (max-width: 560px) {
   #fridgeMode { padding: 20px 16px; }
@@ -422,13 +550,20 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
   #fridgeMode .fm-weather-hero { text-align: left; }
   #fridgeMode .fm-forecast { overflow-x: auto; gap: 8px; }
   #fridgeMode .fm-fc { min-width: 64px; }
-  #fridgeMode .fm-grid { grid-template-columns: minmax(0, 1fr); }
+  #fridgeMode .fm-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "dinner" "today" "week" "grocery"; }
   #fridgeMode .fm-dish { font-size: 30px; }
+  #fridgeMode .fm-top-right { align-items: flex-start; }
+  #fridgeMode .fm-chips { justify-content: flex-start; flex-wrap: wrap; }
+  #fridgeMode .fm-dinner-body { flex-direction: column; align-items: flex-start; }
+  #fridgeMode .fm-dinner-actions { flex-direction: row; }
+  #fridgeMode .fm-wd-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #fridgeMode .fm-wa-row { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 140px; overflow-x: auto; }
+  #fridgeMode .fm-wa-day, #fridgeMode .fm-wa-day:nth-child(n+5) { grid-column: auto; }
 }
 /* Upright iPad: stack instead of squeezing, and let the page scroll */
 @media (orientation: portrait) {
   #fridgeMode .fm-grid { flex: none; grid-template-rows: none; }
-  #fridgeMode .fm-dinner { grid-row: auto; grid-column: 1 / -1; min-height: 220px; }
+
 }
 
 /* Recipe-detail appliance banner */
@@ -485,3 +620,11 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 
 /* Optional integrations: hidden until a family connects them (applyIntegrations) */
 .no-ai .needs-ai, .no-ai-worker .needs-ai-worker, .no-sonos .needs-sonos, .no-oven .needs-oven { display: none !important; }
+
+/* Kitchen display: cap lines that could grow without limit, and give small buttons a 44px tap area */
+#fridgeMode .fm-dish, #fridgeMode .fm-dish-sub, #fridgeMode .fm-today .fm-ev, #fridgeMode .fm-wa-ev { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+#fridgeMode .fm-dish { -webkit-line-clamp: 3; }
+#fridgeMode .fm-dish-sub, #fridgeMode .fm-today .fm-ev, #fridgeMode .fm-wa-ev { -webkit-line-clamp: 2; }
+#fridgeMode .fm-app-chip, #fridgeMode .fm-speak { position: relative; }
+#fridgeMode .fm-app-chip::after, #fridgeMode .fm-speak::after { content: ''; position: absolute; inset: -7px -3px; }
+@media (max-width: 560px) { #fmRecipe .fmap-top { flex-wrap: wrap; } #fmRecipe .fmap-title { order: 3; flex-basis: 100%; text-align: left; } }

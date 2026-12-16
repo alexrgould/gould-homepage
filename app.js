@@ -54,6 +54,8 @@ function initFirebase() {
 const CATEGORIES = ['Produce','Meat & Seafood','Dairy','Bakery','Pantry','Frozen','Beverages','Other'];
 const DEFAULT_CUISINES = ['American','Mexican','Italian','Asian','Mediterranean','Indian','Southern','Comfort Food','Salads & Light','Other'];
 function getCuisines() { return (data.cuisines && data.cuisines.length) ? data.cuisines : DEFAULT_CUISINES; }
+// A night out's restaurant, '' when none was picked (a name of only spaces counts as none)
+const ddRest = o => (o && o.restaurant || '').trim();
 function ensureDD() { if(!data.doordash) data.doordash={}; if(!data.doordash.orders) data.doordash.orders=[]; if(!data.doordash.restaurants) data.doordash.restaurants=[]; if(!data.doordash.monthlyBudget&&data.doordash.monthlyBudget!==0) data.doordash.monthlyBudget=150; if(!data.doordash.monthlyTarget&&data.doordash.monthlyTarget!==0) data.doordash.monthlyTarget=4; return data.doordash; }
 function emptyData() { return { recipes: [], mealPlan: {}, staples: [], checkedItems: {}, children: [], cuisines: [...DEFAULT_CUISINES], usageHistory: [], doordash: { orders: [], monthlyBudget: 150, monthlyTarget: 4 }, consequences: [], groceryExtras: [], blogs: [], factHistory: [], settings: {} }; }
 // kitchen.html sets window.KITCHEN_PAGE before loading this file
@@ -86,19 +88,79 @@ function loadLocal() {
 }
 
 // Save to Firebase (debounced)
-let savePending = false;
 const SYNC_FIELDS = ['recipes','mealPlan','staples','children','checkedItems','cuisines','usageHistory','doordash','consequences','groceryExtras','blogs','factHistory','settings'];
-// Last state we saved or received per field (JSON strings). Used to write only
-// changed sections, so two devices editing different things don't clobber each other.
-// At startup it holds the copy this device loaded, so a save made before the first
-// snapshot writes only the sections changed on this device, never its whole old copy.
+// Map sections (a day of the dinner plan, a grocery tick) are saved and merged key by key,
+// so a device holding an older copy only ever writes the days or items it changed itself.
+const SYNC_MAPS = ['mealPlan', 'checkedItems'];
+// JSON with sorted keys, so the server's copy compares equal to the same data here
+const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, n) => (o[n] = x[n], o), {}) : x);
+// Firestore refuses map keys that are empty or look like __x__ (a nameless grocery item, say) in any write: those stay on this device
+// ...and keys named like Object.prototype members ('constructor'): the unit maps here are plain objects
+const _okKey = k => !!k && !/^__.*__$/.test(k) && !(k in Object.prototype);
+// A section as the units it is saved in: { key: canon } for a map, { '': canon } otherwise
+function _units(f, v) { if (!SYNC_MAPS.includes(f)) return { '': canon(v) }; const u = {}; Object.keys(v || {}).forEach(k => { if (v[k] !== undefined && _okKey(k)) u[k] = canon(v[k]); }); return u; }
+// Per section, the units the family doc has as far as this device knows (from snapshots and
+// confirmed saves). A unit that differs here is a change of this device's still to be saved.
+// At startup it holds the copy this device loaded, so only changes made here are written.
 let _lastSynced = {};
-function rememberLoadedCopy() { _lastSynced = {}; SYNC_FIELDS.forEach(f => { _lastSynced[f] = JSON.stringify(_syncFieldValue(f)); }); }
+function rememberLoadedCopy() { _lastSynced = {}; SYNC_FIELDS.forEach(f => { _lastSynced[f] = _units(f, _syncFieldValue(f)); }); }
+// Saves sent but not confirmed yet ({ field: { whole, units } }); _sending(f) is the latest value sent per unit
+let _inFlight = [];
+// persist() was called (or a save failed) and those edits haven't been sent yet. Only then does a local
+// difference count as this device's edit; otherwise (e.g. a UI flag set on data without persist()) the doc wins.
+let _unsaved = false;
+function _sending(f) { const s = {}; _inFlight.forEach(x => { if (x[f]) Object.assign(s, x[f].units); }); return s; }
 // First snapshot applied; automatic changes (expired consequences, the daily fact) wait for it
 let _snapshotSeen = false, _saveFailToasted = false, _listenRetry = 0;
+// Units this device changed that the family doc may not have yet, kept in localStorage (with a hash of what
+// the doc had there as far as this device knew): a page that is closing can't finish a save, and a refused
+// save would otherwise be forgotten when the app reopens. See applyReplay() for what the next start does.
+const _hash = s => { s = s === undefined ? '' : s; let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36) + '.' + s.length; };
+let _replay = null; // loaded at startup, used on the first copy from the server
+function rememberUnsynced() {
+  // Also when Firebase is set up but its scripts didn't load (a cold start offline): the next start sends them
+  if (!familyCode || firebaseConfig.apiKey === 'YOUR_API_KEY') return;
+  const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
+  // Per unit: what the doc had as far as this device knew (for a unit still waiting for its check, the doc value
+  // from its record), then this device's value. A section whose doc state isn't known (a restore or a new family
+  // still being written) isn't recorded: replaying part of it later would mix it into the doc.
+  if (_unsaved || _inFlight.length) SYNC_FIELDS.forEach(f => {
+    if (!_lastSynced[f]) return;
+    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f], s = _sending(f), held = (_replay && _replay[f]) || {};
+    Object.keys({ ...loc, ...last, ...s }).forEach(u => {
+      if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]);
+    });
+  });
+  try { if (Object.keys(un).length) LS.setItem('mp_unsynced', JSON.stringify({ code: familyCode, un })); else LS.removeItem('mp_unsynced'); } catch (e) {}
+}
+function restoreUnsynced() {
+  try { const s = JSON.parse(LS.getItem('mp_unsynced') || 'null'); if (s && s.un && s.code === familyCode) _replay = s.un; } catch (e) {}
+}
+// The first copy from the server after a start: send what this device couldn't get saved last time, but only
+// where the family doc still has what this device knew. If someone changed it since, theirs is newer and stays.
+// The stored copy must also still be the one that couldn't be sent (it can be older if storage was full).
+function applyReplay(remote) {
+  const r = _replay, blank = emptyData(); let any = false;
+  _replay = null;
+  Object.keys(r).forEach(f => {
+    if (!SYNC_FIELDS.includes(f)) return;
+    const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f)), lastF = _lastSynced[f] || {};
+    // A held unit's known value is the copy loaded at the start; if it was changed here since, this device's newest
+    // value goes out and only the doc side is checked. Sent by the next save: it now differs from what the doc has.
+    Object.keys(r[f]).forEach(u => {
+      const re = loc[u] !== lastF[u];
+      if (loc[u] !== ru[u] && (re ? _hash(ru[u]) === String(r[f][u]).split(' ')[0] : _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u])) { const last = _lastSynced[f] = _lastSynced[f] || {}; if (ru[u] === undefined) delete last[u]; else last[u] = ru[u]; any = true; }
+    });
+  });
+  if (any) _unsaved = true;
+  rememberUnsynced(); // what is still unsaved stays on record; the rest is cleared
+  if (_unsaved) { clearTimeout(saveTimer); saveTimer = setTimeout(saveToFirebase, 600); }
+}
 
 function _syncFieldValue(f) {
-  if (f === 'mealPlan' || f === 'checkedItems' || f === 'settings') return data[f] || {};
+  // A map with keys Firestore can't take is saved without them
+  if (SYNC_MAPS.includes(f)) { const v = data[f] || {}; return Object.keys(v).every(_okKey) ? v : Object.fromEntries(Object.entries(v).filter(([k]) => _okKey(k))); }
+  if (f === 'settings') return data[f] || {};
   if (f === 'cuisines') return data.cuisines || [...DEFAULT_CUISINES];
   if (f === 'doordash') return data.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
   return data[f] || [];
@@ -106,44 +168,90 @@ function _syncFieldValue(f) {
 
 function persist() {
   persistLocal();
-  savePending = true;
+  _unsaved = true;
   if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try { await saveToFirebase(); } finally { savePending = false; }
-  }, 600);
+  saveTimer = setTimeout(saveToFirebase, 600);
 }
+// Leaving the app: send a waiting save now. A closing page (reload, closed tab) can't finish it,
+// so also note what isn't confirmed yet: the next start sends it (rememberUnsynced).
+function flushSave() {
+  if (!_unsaved && !_inFlight.length) return;
+  persistLocal(); rememberUnsynced();
+  if (saveTimer && _unsaved) { clearTimeout(saveTimer); saveTimer = null; saveToFirebase(); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushSave(); });
+window.addEventListener('pagehide', flushSave);
 
 async function saveToFirebase() {
   if (!firebaseReady || !familyCode || !db) return;
   await authReady();
-  const docRef = db.collection(FAMILIES).doc(familyCode);
-  // Collect only the sections that changed since the last save/snapshot
-  const payload = {};
+  // The family this save is for: if the device leaves it meanwhile, the result no longer applies here
+  const code = familyCode; if (!code) return;
+  const docRef = db.collection(FAMILIES).doc(code), FV = firebase.firestore.FieldValue;
+  _unsaved = false;
+  // Collect only what changed here and isn't already on its way: a whole section, or a map's changed
+  // keys. update() replaces only what it names, so other devices' edits elsewhere survive.
+  const args = [], save = {};
   SYNC_FIELDS.forEach(f => {
-    const str = JSON.stringify(_syncFieldValue(f));
-    if (_lastSynced[f] !== str) payload[f] = _syncFieldValue(f);
+    const val = _syncFieldValue(f), loc = _units(f, val), last = _lastSynced[f] || {}, sending = _sending(f);
+    // (a unit only on its way, e.g. a day added and cleared again within a save's round trip, counts too)
+    const keys = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending)])].filter(u => loc[u] !== (u in sending ? sending[u] : last[u]));
+    // A section never synced (a new family, replaceFamilyData) is written even if it's an empty map
+    if (!keys.length && _lastSynced[f]) return;
+    // Whole section unless it's a map we've seen
+    const whole = !SYNC_MAPS.includes(f) || !_lastSynced[f];
+    save[f] = { whole, units: whole ? loc : {} };
+    if (whole) args.push(f, val);
+    else keys.forEach(k => { save[f].units[k] = loc[k]; args.push(new firebase.firestore.FieldPath(f, k), loc[k] === undefined ? FV.delete() : val[k]); });
   });
-  if (!Object.keys(payload).length) return;
-  payload.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+  if (!args.length) { if (_replay) rememberUnsynced(); else if (!_inFlight.length) try { LS.removeItem('mp_unsynced'); } catch (e) {} return true; }
+  _inFlight.push(save);
+  // While edits are on record, keep the record current, so a page closed mid-save is replayed at the next start
+  if (_replay || LS.getItem('mp_unsynced')) rememberUnsynced();
   try {
-    // update() replaces only the named fields — other devices' edits to other
-    // sections survive, and the post-save snapshot brings their changes in
-    await docRef.update(payload);
-  } catch(e) {
-    // Doc doesn't exist yet (new family) — create it with a full write
-    try {
-      const full = {};
-      SYNC_FIELDS.forEach(f => { full[f] = _syncFieldValue(f); });
-      full.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+    try { await docRef.update(...args, 'updatedAt', FV.serverTimestamp()); }
+    catch (e) {
+      if (!e || e.code !== 'not-found') throw e;
+      // No family doc yet (a new family): create it with every section
+      const full = { updatedAt: FV.serverTimestamp() };
+      SYNC_FIELDS.forEach(f => { full[f] = _syncFieldValue(f); save[f] = { whole: true, units: _units(f, full[f]) }; });
       await docRef.set(full);
-    } catch(e2) {
-      console.log('Save failed:', e2);
-      if (!_saveFailToasted) { _saveFailToasted = true; toast("Couldn't save to the family database. Changes are kept on this device."); }
-      return;
     }
+    if (familyCode !== code) return true;
+    // Saved: the family doc now has these units
+    Object.keys(save).forEach(f => { const last = save[f].whole ? {} : { ..._lastSynced[f] }; Object.entries(save[f].units).forEach(([u, c]) => { if (c === undefined) delete last[u]; else last[u] = c; }); _lastSynced[f] = last; });
+    // A unit waiting for its replay check that this device has now saved again needs no check
+    if (_replay) { Object.keys(save).forEach(f => { const h = _replay[f]; if (!h) return; Object.keys(save[f].whole ? h : save[f].units).forEach(u => delete h[u]); if (!Object.keys(h).length) delete _replay[f]; }); if (!Object.keys(_replay).length) _replay = null; }
+    _saveFailToasted = false; // a later failure is news again
+    return true;
+  } catch (e) {
+    console.log('Save failed:', e);
+    if (familyCode !== code) return false;
+    // Not saved: the edits stay on this device (snapshots keep them, and so does a restart) and go out with the next save
+    _unsaved = true; rememberUnsynced();
+    if (!_saveFailToasted) { _saveFailToasted = true; toast("Couldn't save to the family database. Changes are kept on this device."); }
+    return false;
+  } finally {
+    _inFlight = _inFlight.filter(x => x !== save);
+    // Keep the record to what is still unconfirmed: a confirmed unit must not be replayed over a later change
+    if (familyCode === code && (_replay || LS.getItem('mp_unsynced'))) rememberUnsynced();
   }
-  // Mark everything we just wrote as synced
-  SYNC_FIELDS.forEach(f => { _lastSynced[f] = JSON.stringify(_syncFieldValue(f)); });
+}
+// Replace the family's data on every device with b (a backup, or a copy from another site). Every
+// section is written whole, so nothing from the old copy survives even if this device was behind.
+// Resolves true once saved. docs/self-hosting.md (moving a family) uses this from the console.
+async function replaceFamilyData(b) {
+  // Saves already on their way (a new family's first save, say) go first
+  await authReady(); while (_inFlight.length) await new Promise(r => setTimeout(r, 100));
+  const before = JSON.stringify(data), beforeLast = _lastSynced, wasUnsaved = _unsaved;
+  SYNC_FIELDS.forEach(f => { if (b[f] !== undefined) data[f] = b[f]; });
+  persistLocal();
+  _lastSynced = {}; _unsaved = true;
+  if (await saveToFirebase()) return true;
+  // Not saved: back to this device's copy as it was, so a later save can't make the replacement behind everyone's back
+  data = JSON.parse(before); _lastSynced = beforeLast; _unsaved = wasUnsaved; persistLocal(); rememberUnsynced();
+  applyBranding(); applyIntegrations(); refreshCurrentView();
+  return false;
 }
 
 // --- Anonymous auth ---
@@ -170,7 +278,9 @@ function authReady() {
 // --- Automatic daily backups ---
 // Snapshots the whole data object to families/{code}/backups/{date} once per
 // day per device, keeps the newest 14. Restore UI lives in Settings.
-async function backupIfNeeded() {
+let _backupRun = null; // one backup at a time: the boot timer and the server's first copy can both ask
+function backupIfNeeded() { return _backupRun || (_backupRun = _backupOnce().finally(() => { _backupRun = null; })); }
+async function _backupOnce() {
   if (!firebaseReady || !familyCode || !db) return;
   if (!_snapshotSeen) return; // only once family data has loaded from the server
   const today = dateKey(new Date());
@@ -206,7 +316,7 @@ async function renderBackupsList() {
       const b = d.data();
       return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;">
         <span><strong>${esc(d.id)}</strong> · ${(b.recipes || []).length} recipes · ${Object.keys(b.mealPlan || {}).length} planned days</span>
-        <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${esc(d.id)}')">Restore</button>
+        <button class="btn btn-secondary btn-sm" onclick="restoreBackup(${jsArg(d.id)})">Restore</button>
       </div>`;
     }).join('');
   } catch (e) {
@@ -229,10 +339,7 @@ async function restoreBackup(id) {
     await authReady();
     const doc = await db.collection(FAMILIES).doc(familyCode).collection('backups').doc(id).get();
     if (!doc.exists) { toast('Backup not found'); return; }
-    const b = doc.data();
-    SYNC_FIELDS.forEach(f => { if (b[f] !== undefined) data[f] = b[f]; });
-    persistLocal();
-    await saveToFirebase();
+    if (!(await replaceFamilyData(doc.data()))) { toast("⚠️ Restore failed: couldn't save. Check the connection and try again."); return; }
     toast('Restored backup from ' + id + ' — reloading…');
     setTimeout(() => location.reload(), 900);
   } catch (e) { toast('⚠️ Restore failed: ' + e.message); }
@@ -245,27 +352,28 @@ function startListening() {
 }
 function startListeningNow() {
   if (unsubscribe) unsubscribe();
-  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot(doc => {
+  // includeMetadataChanges: the server's copy is announced even when the cached copy already matched it, so a
+  // pending replay (applyReplay) is always checked against the server
+  unsubscribe = db.collection(FAMILIES).doc(familyCode).onSnapshot({ includeMetadataChanges: true }, doc => {
     _listenRetry = 0;
     if (!doc.exists) return;
-    const first = !_snapshotSeen;
-    _snapshotSeen = true;
-    // Skip incoming snapshots while a local save is in flight — prevents race condition
-    // where old remote data overwrites a recent local change before it's been saved
-    if (savePending) { console.log('[Sync] Skipping snapshot — local save pending'); if (first) setTimeout(refreshAfterFirstSnapshot, 1500); return; }
-    const remote = doc.data();
-    // Record the remote state so the next save only writes truly-changed sections
-    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) _lastSynced[f] = JSON.stringify(remote[f]); });
-    // Only update if data actually changed (avoid echo from our own save)
-    const pick = src => JSON.stringify(SYNC_FIELDS.map(f => src[f]));
-    if (pick(remote) !== pick(data)) {
-      const blank = emptyData();
-      SYNC_FIELDS.forEach(f => { data[f] = remote[f] || blank[f]; });
+    // The server's settled copy: not the cached one (it can be days old), and not a cached copy with this
+    // device's own confirmed write on top (the SDK flags that as pending until the server's copy catches up)
+    const settled = !(doc.metadata && (doc.metadata.fromCache || doc.metadata.hasPendingWrites));
+    if (_replay && settled) applyReplay(doc.data());
+    // Automatic changes (expired consequences, the backup, the daily fact) wait for the settled copy
+    const first = !_snapshotSeen && settled;
+    if (settled) _snapshotSeen = true;
+    // Never skip a snapshot: take the family's copy, keeping only what this device changed and
+    // hasn't had confirmed yet. Re-render only if data actually changed (not on our own echo).
+    if (mergeRemote(doc.data())) {
       persistLocal();
       applyBranding(); applyIntegrations();
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
     } else if (first) refreshAfterFirstSnapshot();
+    // Today's backup, a little after the family's data is in (the main app only)
+    if (first && !IS_KITCHEN) setTimeout(backupIfNeeded, 12000);
   }, err => {
     console.log('Listen error:', err);
     // Try again with backoff (sign-in may still be finishing, or the network dropped)
@@ -273,12 +381,42 @@ function startListeningNow() {
     setTimeout(() => { if (familyCode) startListening(); }, 2000 * Math.pow(2, _listenRetry));
   });
 }
-// Re-render once family data has loaded, so the automatic changes that waited for it run now
-function refreshAfterFirstSnapshot() { refreshCurrentView(); if (fridgeOpen()) renderFridgeMode(); }
+// Apply the family doc to data, unit by unit: units this device changed and hasn't had confirmed
+// (unsaved, still saving, or a failed save) stay as they are here; everything else comes from the doc
+function mergeRemote(remote) {
+  const blank = emptyData(); let changed = false;
+  SYNC_FIELDS.forEach(f => {
+    const r = remote[f] || blank[f], ru = _units(f, r), val = _syncFieldValue(f), loc = _units(f, val), last = _lastSynced[f] || {}, sending = _sending(f);
+    // Units waiting for the replay check stay as they are here until the server's copy is in (a cached copy may be stale)
+    const held = (_replay && _replay[f]) || {};
+    const mine = [...new Set([...Object.keys(loc), ...Object.keys(last), ...Object.keys(sending), ...Object.keys(held)])].filter(u => u in sending || u in held || (_unsaved && loc[u] !== last[u]));
+    let v = r;
+    if (mine.length) { if (!SYNC_MAPS.includes(f)) v = val; else { v = { ...r }; mine.forEach(k => { if (val[k] === undefined) delete v[k]; else v[k] = val[k]; }); } }
+    // Keys Firestore can't take never reach the doc, so they stay as they are on this device
+    if (SYNC_MAPS.includes(f) && data[f]) { const odd = Object.keys(data[f]).filter(k => !_okKey(k)); if (odd.length) { if (v === r) v = { ...r }; odd.forEach(k => Object.defineProperty(v, k, { value: data[f][k], enumerable: true, writable: true, configurable: true })); } }
+    // Remember the doc's units, except those still being saved (a snapshot shows them as sent, not as confirmed)
+    // and those waiting for the replay check (a cached copy may be stale): for those, keep what was known
+    const keep = { ...held, ...sending };
+    const nl = {}; Object.keys(ru).forEach(u => { if (!(u in keep)) nl[u] = ru[u]; }); Object.keys(keep).forEach(u => { if (last[u] !== undefined) nl[u] = last[u]; });
+    _lastSynced[f] = nl;
+    // Changed if any unit not kept from here differs from the doc's
+    if (Object.keys({ ...ru, ...loc }).some(u => !mine.includes(u) && ru[u] !== loc[u])) { data[f] = v; changed = true; }
+  });
+  return changed;
+}
+// Once family data has loaded, run what waited for it: an expired consequence on Home (only if one is due, and
+// not under someone typing; otherwise the next Home render does it) and the kitchen's daily fact
+function refreshAfterFirstSnapshot() {
+  const a = document.activeElement, typing = !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  const home = document.getElementById('view-home'), today = new Date(); today.setHours(0, 0, 0, 0);
+  if (home && home.classList.contains('active') && !typing && (data.consequences || []).some(c => consequenceDue(c, today))) renderConsequences();
+  if (fridgeOpen()) renderFridgeMode();
+}
 
+// Re-render the visible view after a sync change (a refresh: no backups download or Sonos lookup)
 function refreshCurrentView() {
   const active = document.querySelector('.view.active');
-  if (active) showView(active.id.replace('view-', ''));
+  if (active) showView(active.id.replace('view-', ''), true);
 }
 
 // ===========================================================================
@@ -298,6 +436,7 @@ function showApp() {
 
 async function createFamily() {
   if (CFG.allowNewFamilies === false) return;
+  if (firebaseReady && navigator.onLine === false) { toast("You're offline. Connect and try again."); return; }
   familyCode = document.getElementById('newFamilyCode').textContent;
   data = emptyData();
   const nameEl = document.getElementById('newFamilyName');
@@ -307,7 +446,8 @@ async function createFamily() {
   persistLocal();
   applyBranding(); applyIntegrations();
   if (firebaseReady) {
-    await saveToFirebase();
+    // Not saved: no family doc exists, so nobody could join with the code. Start over instead.
+    if (!(await saveToFirebase())) { familyCode = null; _unsaved = false; LS.removeItem('mp_family'); LS.removeItem('mp_unsynced'); toast("Couldn't create the family. Check your connection and try again."); return; }
     startListening();
   }
   showApp();
@@ -327,8 +467,8 @@ async function joinFamily() {
     if (!doc.exists) { toast('No family found with that code'); return; }
     const remote = doc.data();
     data = emptyData();
-    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) { data[f] = remote[f]; _lastSynced[f] = JSON.stringify(remote[f]); } });
-    _snapshotSeen = true;
+    SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) { data[f] = remote[f]; _lastSynced[f] = _units(f, remote[f]); } });
+    _snapshotSeen = !(doc.metadata && doc.metadata.fromCache); // a cached copy waits for the server's, like a start
   }
   familyCode = code;
   persistLocal();
@@ -344,15 +484,17 @@ function leaveFamily() {
   familyCode = null;
   data = emptyData();
   _snapshotSeen = false; _lastSynced = {};
+  clearTimeout(saveTimer); saveTimer = null; _inFlight = []; _unsaved = false; _replay = null;
   LS.removeItem('mp_data');
   LS.removeItem('mp_family');
+  LS.removeItem('mp_unsynced');
   showSetup();
 }
 
 // ===========================================================================
 // VIEW SWITCHING
 // ===========================================================================
-function showView(name) {
+function showView(name, refresh) {
   const target = document.getElementById('view-' + name);
   // Re-renders of the already-visible view (weather/calendar/sync refreshes) must NOT
   // touch the classes — re-adding .active restarts entrance animations and flickers
@@ -367,7 +509,7 @@ function showView(name) {
   if (name === 'plan') renderMealPlan();
   if (name === 'grocery') renderGrocery();
   if (name === 'staples') renderStaples();
-  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=LS.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadFamilySettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); loadSonosSettings(); loadWeatherSettings(); }
+  if (name === 'sync') { renderDoorDashSettings(); updateCalendarSettingsUI(); renderCuisines(); renderSync(); renderKids(); renderBlogsList(); if (!refresh) renderBackupsList(); const nk=document.getElementById('nutritionApiKey'); if(nk) nk.value=LS.getItem('nutrition_api_key')||''; loadClaudeSettings(); loadFamilySettings(); loadParentingPhilosophy(); loadFridgeSettings(); loadAnovaPat(); if (!refresh) loadSonosSettings(); loadWeatherSettings(); }
 }
 
 // ===========================================================================
@@ -606,8 +748,8 @@ function renderCalendarPicker() {
     const on = gcalSelectedIds.includes(cal.id);
     const label = cal.primary ? cal.name + ' (primary)' : cal.name;
     return `<label class="cal-check ${on ? 'on' : ''}">
-      <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleCalendar('${esc(cal.id).replace(/'/g, "\\'")}', this.checked)">
-      <span class="cal-dot" style="background:${esc(cal.color)};"></span>
+      <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleCalendar(${jsArg(cal.id)}, this.checked)">
+      <span class="cal-dot" style="background:${escAttr(cal.color)};"></span>
       <span class="cal-name">${esc(label)}</span>
     </label>`;
   }).join('');
@@ -1026,6 +1168,13 @@ function applyClaudeSummaries(summaries) {
 // ===========================================================================
 // CONSEQUENCES TRACKER
 // ===========================================================================
+// Past its last day and not resolved yet (a corrupted date is left for manual resolution)
+function consequenceDue(c, today) {
+  if (c.resolved) return false;
+  const start = new Date(c.startDate + 'T00:00:00'); if (isNaN(start)) return false;
+  const end = new Date(start); end.setDate(end.getDate() + c.days);
+  return today >= end;
+}
 function renderConsequences() {
   const el = document.getElementById('homeConsequences');
   if (!el) return;
@@ -1045,11 +1194,7 @@ function renderConsequences() {
   // Wait for the family data to load, so an old local copy isn't what gets saved
   const waitForSync = firebaseReady && familyCode && !_snapshotSeen;
   consequences.forEach(c => {
-    if (c.resolved || waitForSync) return;
-    const start = new Date(c.startDate+'T00:00:00');
-    if (isNaN(start)) return; // corrupted date — leave it for manual resolution
-    const end = new Date(start); end.setDate(end.getDate() + c.days);
-    if (today >= end) { c.resolved = true; autoResolved.push(c); }
+    if (!waitForSync && consequenceDue(c, today)) { c.resolved = true; autoResolved.push(c); }
   });
   if (autoResolved.length) {
     persist();
@@ -1079,7 +1224,7 @@ function renderConsequences() {
       // Progress bar
       html += `<div style="background:var(--border);border-radius:3px;height:4px;margin-top:4px;overflow:hidden;"><div style="width:${pct}%;height:100%;border-radius:3px;background:${bgColor};transition:width 0.3s;"></div></div>`;
       html += `</div>`;
-      html += `<button class="consequence-done-btn" onclick="resolveConsequence('${c.id}')">End early</button>`;
+      html += `<button class="consequence-done-btn" onclick="resolveConsequence(${jsArg(c.id)})">End early</button>`;
       html += `</div>`;
     });
     html += `</div>`;
@@ -1147,7 +1292,7 @@ function renderDoorDashTracker() {
   const dd = data.doordash || { orders: [], monthlyBudget: 150, monthlyTarget: 4 };
   const now = new Date();
   const monthKey = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0');
-  const monthOrders = dd.orders.filter(o => o.date && o.date.startsWith(monthKey) && o.restaurant);
+  const monthOrders = dd.orders.filter(o => o.date && o.date.startsWith(monthKey) && ddRest(o));
   const totalSpent = monthOrders.reduce((s,o) => s + (o.cost||0), 0);
   const orderCount = monthOrders.length;
   const budget = dd.monthlyBudget || 0;
@@ -1438,25 +1583,25 @@ function renderHome() {
   const tonight = todayMeals.length ? data.recipes.find(r => r.id === todayMeals[0].recipeId) : null;
   const card = document.getElementById('homeTonightCard');
   const todayIsEO = todayDD && todayDD.mode === 'eatingout';
-  if (todayIsEO && todayDD.restaurant) {
+  if (todayIsEO && ddRest(todayDD)) {
     card.innerHTML = `<div class="card" onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:var(--purple);text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — Eating Out</div><div class="card-title">🍽️ ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}</div></div>`;
   } else if (todayIsEO) {
     card.innerHTML = `<div class="card" onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:var(--purple);text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — Eating Out</div><div class="card-title">🍽️ Eating out tonight</div><div class="card-sub">Tap to add details</div></div>`;
-  } else if (todayDD && todayDD.restaurant) {
-    card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}${todayDD.cost?' · $'+Number(todayDD.cost).toFixed(2):''}</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash('${esc(todayDD.restaurant).replace(/'/g,"\\'")}')">🛵 Open DoorDash</button></div>`;
+  } else if (ddRest(todayDD)) {
+    card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 ${esc(todayDD.restaurant)}</div><div class="card-sub">${todayDD.items?esc(todayDD.items):''}${todayDD.cost?' · $'+Number(todayDD.cost).toFixed(2):''}</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash(${jsArg(ddRest(todayDD))})">🛵 Open DoorDash</button></div>`;
   } else if (todayDD) {
     card.innerHTML = `<div class="card"><div onclick="showView('plan')"><div style="font-size:12px;font-weight:600;color:#ff3008;text-transform:uppercase;margin-bottom:4px;">Tonight's Dinner — DoorDash</div><div class="card-title">🛵 DoorDash night</div><div class="card-sub">Tap to log your order</div></div><button class="btn btn-primary btn-sm" style="margin-top:10px;background:#ff3008;" onclick="event.stopPropagation();openDoorDash('')">🛵 Open DoorDash</button></div>`;
   } else {
     const wNote = todayWeatherNote();
     card.innerHTML = tonight
       ? `<div class="hero-card">
-          <div onclick="showRecipeDetail('${tonight.id}')">
+          <div onclick="showRecipeDetail(${jsArg(tonight.id)})">
             <div class="hero-label">Tonight's Dinner</div>
             <div class="hero-title">${esc(tonight.name)}</div>
             <div class="hero-sub">${tonight.ingredients.length} ingredients${wNote ? ' · ' + wNote : ''}</div>
           </div>
           <div style="display:flex;gap:8px;margin-top:14px;">
-            <button class="btn btn-primary" style="flex:1;" onclick="event.stopPropagation();openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>
+            <button class="btn btn-primary" style="flex:1;" onclick="event.stopPropagation();openCookMode(${jsArg(tonight.id)})">👨‍🍳 Start cooking</button>
             <button class="btn btn-secondary btn-sm" style="border:1px solid rgba(255,255,255,0.35);" onclick="event.stopPropagation();pickTonight()" title="Swap for something else">🎲</button>
           </div>
         </div>`
@@ -1795,7 +1940,7 @@ function renderRecipes() {
       const badge = c >= 3 ? ' <span style="font-size:11px;background:var(--accent-light);color:var(--accent);padding:1px 6px;border-radius:4px;font-weight:600;">★ Standard</span>' : '';
       const avg = getAverageRating(r.id);
       const stars = avg > 0 ? ' · <span style="color:#f5a623;">' + '★'.repeat(Math.round(avg)) + '</span> ' + avg.toFixed(1) : '';
-      return `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}${badge}</div><div class="card-sub">${showCuisine&&r.cuisine?esc(r.cuisine)+' · ':''}${r.ingredients.length} ingredient${r.ingredients.length!==1?'s':''}${c?' · made '+c+'x':''}${stars}</div></div>`;
+      return `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}${badge}</div><div class="card-sub">${showCuisine&&r.cuisine?esc(r.cuisine)+' · ':''}${r.ingredients.length} ingredient${r.ingredients.length!==1?'s':''}${c?' · made '+c+'x':''}${stars}</div></div>`;
     }
 
     // If searching, show flat list (easier to scan results)
@@ -1809,7 +1954,7 @@ function renderRecipes() {
         const isOpen = openCuisineGroups[cuisine] === true; // default collapsed
         const cards = recipes.map(r => recipeCard(r, false)).join('');
         return `<div id="cg-${safeId}" class="cuisine-group${isOpen?' open':''}">
-          <div class="cuisine-group-header" onclick="toggleCuisineGroup('${esc(cuisine)}')">
+          <div class="cuisine-group-header" onclick="toggleCuisineGroup(${jsArg(cuisine)})">
             <h3>${esc(cuisine)}</h3>
             <div style="display:flex;align-items:center;gap:8px;"><span class="count">${recipes.length} recipe${recipes.length!==1?'s':''}</span><span class="chevron">▼</span></div>
           </div>
@@ -1830,7 +1975,7 @@ function renderRecipes() {
   if (standards.length) {
     dhtml += '<div style="margin-top:24px;"><h2 style="display:flex;align-items:center;gap:8px;">★ Your Standards</h2><p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">Your family\'s greatest hits — made 3+ times.</p>';
     const { counts } = getRecipeStats();
-    dhtml += standards.slice(0,5).map(r => `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Made ${counts[r.id]} times</div></div>`).join('');
+    dhtml += standards.slice(0,5).map(r => `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Made ${counts[r.id]} times</div></div>`).join('');
     dhtml += '</div>';
   }
 
@@ -1841,7 +1986,7 @@ function renderRecipes() {
     dhtml += '<div style="margin-top:24px;"><h2 style="display:flex;align-items:center;gap:8px;">🔄 Bring It Back</h2><p style="font-size:13px;color:var(--text-secondary);margin-bottom:10px;">Recipes you haven\'t made in a while.</p>';
     dhtml += bringBack.slice(0,5).map(r => {
       const last = lastUsed[r.id]; const ago = last ? Math.round((Date.now()-new Date(last).getTime())/(7*24*60*60*1000)) : '?';
-      return `<div class="card" onclick="showRecipeDetail('${r.id}')"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Last made ~${ago} weeks ago</div></div>`;
+      return `<div class="card" onclick="showRecipeDetail(${jsArg(r.id)})"><div class="card-title">${esc(r.name)}</div><div class="card-sub">${r.cuisine?esc(r.cuisine)+' · ':''}Last made ~${ago} weeks ago</div></div>`;
     }).join('');
     dhtml += '</div>';
   }
@@ -1875,7 +2020,7 @@ function showRecipeDetail(id) {
     if (useCount >= 3) html += ' ★';
     html += '</p>';
   }
-  html += `<button class="btn btn-primary" style="width:100%;margin-bottom:14px;" onclick="openCookMode('${r.id}')">👨‍🍳 Cook this</button>`;
+  html += `<button class="btn btn-primary" style="width:100%;margin-bottom:14px;" onclick="openCookMode(${jsArg(r.id)})">👨‍🍳 Cook this</button>`;
   const appl = anovaConfigured() ? detectAppliance(r) : null;
   if (appl) {
     const isOven = appl.type === 'oven';
@@ -1895,19 +2040,19 @@ function showRecipeDetail(id) {
     r.ingredients.forEach((ing, idx) => {
       html += `<li style="margin-bottom:4px;font-size:15px;display:flex;align-items:center;gap:6px;">`;
       html += `<span>${esc(ing.quantity?scaleQty(ing.quantity,_detailScale)+' ':'')}${esc(ing.name)} <span style="color:var(--text-secondary);font-size:12px;">${esc(ing.category)}</span></span>`;
-      if (hasClaudeKey) html += `<button onclick="event.stopPropagation();suggestSubstitution('${esc(ing.name).replace(/'/g,"\\'")}','${esc(r.name).replace(/'/g,"\\'")}')" style="background:none;border:none;font-size:11px;color:var(--blue);cursor:pointer;padding:1px 4px;white-space:nowrap;" title="Find a swap">🔄 swap</button>`;
+      if (hasClaudeKey) html += `<button onclick="event.stopPropagation();suggestSubstitution(${jsArg(ing.name)},${jsArg(r.name)})" style="background:none;border:none;font-size:11px;color:var(--blue);cursor:pointer;padding:1px 4px;white-space:nowrap;" title="Find a swap">🔄 swap</button>`;
       html += `</li>`;
     });
     html += '</ul>';
   }
   if (r.notes) {
     html += `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Steps${r.stepsAI ? ' <span style="font-size:11px;font-weight:600;color:var(--accent);background:var(--accent-light);padding:1px 6px;border-radius:4px;vertical-align:middle;">✨ AI-written</span>' : ''}</h3>`;
-    if (aiAvailable()) html += `<button onclick="rewriteRecipeSteps('${r.id}', this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
+    if (aiAvailable()) html += `<button onclick="rewriteRecipeSteps(${jsArg(r.id)}, this)" style="background:none;border:none;font-size:12px;color:var(--blue);cursor:pointer;">✨ Rewrite</button>`;
     html += `</div>`;
     html += `<p style="font-size:15px;white-space:pre-wrap;color:var(--text-secondary);">${esc(r.notes)}</p>`;
-    if (r.prevNotes) html += `<button onclick="restorePrevSteps('${r.id}')" style="background:none;border:none;font-size:12px;color:var(--text-secondary);cursor:pointer;padding:4px 0;">↩︎ Restore previous steps</button>`;
+    if (r.prevNotes) html += `<button onclick="restorePrevSteps(${jsArg(r.id)})" style="background:none;border:none;font-size:12px;color:var(--text-secondary);cursor:pointer;padding:4px 0;">↩︎ Restore previous steps</button>`;
   } else if (aiAvailable()) {
-    html += `<button class="btn btn-secondary" style="width:100%;margin-bottom:6px;" onclick="generateRecipeSteps('${r.id}', this)">✨ Write steps with AI</button>`;
+    html += `<button class="btn btn-secondary" style="width:100%;margin-bottom:6px;" onclick="generateRecipeSteps(${jsArg(r.id)}, this)">✨ Write steps with AI</button>`;
     html += `<p style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">No steps yet — Claude writes them from the ingredient list. They power Cook Mode and sync to every device.</p>`;
   }
 
@@ -1920,7 +2065,7 @@ function showRecipeDetail(id) {
   html += `<div id="detailStars" style="display:flex;gap:2px;">`;
   for (let s = 1; s <= 5; s++) {
     const filled = s <= Math.round(avgRating);
-    html += `<button onclick="rateRecipe('${r.id}',${s})" style="background:none;border:none;font-size:24px;cursor:pointer;padding:2px;color:${filled ? '#f5a623' : '#ddd'};">${filled ? '★' : '☆'}</button>`;
+    html += `<button onclick="rateRecipe(${jsArg(r.id)},${s})" style="background:none;border:none;font-size:24px;cursor:pointer;padding:2px;color:${filled ? '#f5a623' : '#ddd'};">${filled ? '★' : '☆'}</button>`;
   }
   html += `</div>`;
   if (ratingCount) html += `<span id="detailRatingLabel" style="font-size:13px;color:var(--text-secondary);">${avgRating.toFixed(1)} (${ratingCount} rating${ratingCount>1?'s':''})</span>`;
@@ -1932,7 +2077,7 @@ function showRecipeDetail(id) {
   html += `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><h3>Nutrition Estimate</h3>`;
   const apiKey = LS.getItem('nutrition_api_key');
   if (apiKey) {
-    html += `<button class="btn btn-sm btn-secondary" onclick="fetchNutrition('${r.id}')" style="font-size:11px;">Estimate</button>`;
+    html += `<button class="btn btn-sm btn-secondary" onclick="fetchNutrition(${jsArg(r.id)})" style="font-size:11px;">Estimate</button>`;
   } else {
     html += `<span style="font-size:11px;color:var(--text-secondary);cursor:pointer;" onclick="showView('sync')">Add free USDA key in Settings</span>`;
   }
@@ -2134,7 +2279,7 @@ function openRecipeModal(editId) {
   document.getElementById('deleteRecipeBtn').style.display = r?'inline-flex':'none';
   // Populate cuisine dropdown
   const cuisineEl = document.getElementById('recipeCuisine');
-  cuisineEl.innerHTML = '<option value="">Select a cuisine...</option>' + getCuisines().map(c=>`<option ${(r&&r.cuisine)===c?'selected':''}>${c}</option>`).join('');
+  cuisineEl.innerHTML = '<option value="">Select a cuisine...</option>' + getCuisines().map(c=>`<option ${(r&&r.cuisine)===c?'selected':''}>${esc(c)}</option>`).join('');
   document.getElementById('ingredientRows').innerHTML = '';
   if (r && r.ingredients.length) r.ingredients.forEach(i=>addIngredientRow(i.name,i.quantity,i.category)); else addIngredientRow();
   document.getElementById('recipeModal').classList.add('open');
@@ -2143,7 +2288,7 @@ function closeRecipeModal() { document.getElementById('recipeModal').classList.r
 
 function addIngredientRow(name,qty,cat) {
   const div = document.createElement('div'); div.className='ingr-row';
-  div.innerHTML = `<input type="text" placeholder="Ingredient" value="${esc(name||'')}"><input type="text" placeholder="Qty" value="${esc(qty||'')}"><select>${CATEGORIES.map(c=>`<option ${c===(cat||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="this.parentElement.remove()">&times;</button>`;
+  div.innerHTML = `<input type="text" placeholder="Ingredient" value="${escAttr(name||'')}"><input type="text" placeholder="Qty" value="${escAttr(qty||'')}"><select>${CATEGORIES.map(c=>`<option ${c===(cat||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="this.parentElement.remove()">&times;</button>`;
   document.getElementById('ingredientRows').appendChild(div);
 }
 
@@ -2330,63 +2475,9 @@ function showProxyInstructions() {
   const el = document.getElementById('claudeProxyHelp');
   if (el.style.display !== 'none') { el.style.display = 'none'; return; }
   el.style.display = 'block';
-  el.innerHTML = `<strong>Free Cloudflare Worker Setup (3 min):</strong><br>
-1. Go to <a href="https://dash.cloudflare.com/" target="_blank" style="color:var(--blue);">dash.cloudflare.com</a> and create a free account<br>
-2. Go to Workers & Pages → Create → "Hello World" template<br>
-3. Replace the code with the proxy code below, then click Deploy<br>
-4. <strong>Recommended:</strong> Worker → Settings → Variables and Secrets → Add → Type: <em>Secret</em>, Name: <code>ANTHROPIC_API_KEY</code>, Value: your <code>sk-ant-...</code> key. Your key then stays on the Worker and you can leave the API key field above empty.<br>
-5. Optional: add another variable <code>ALLOWED_ORIGIN</code> = your site origin (e.g. <code>https://username.github.io</code>) so only your app can use the proxy<br>
-6. Copy the worker URL (e.g. <code>https://my-proxy.username.workers.dev</code>) into the Proxy URL field above<br><br>
-<strong>Worker code:</strong><br>
-<pre style="background:var(--surface);padding:8px;border-radius:4px;font-size:11px;overflow-x:auto;white-space:pre-wrap;border:1px solid var(--border);">export default {
-  async fetch(request, env) {
-    const allowedOrigin = env.ALLOWED_ORIGIN || '*';
-    const corsHeaders = {
-      'Access-Control-Allow-Origin': allowedOrigin,
-      'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, x-api-key, anthropic-version',
-      'Vary': 'Origin',
-    };
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { headers: corsHeaders });
-    }
-    if (request.method !== 'POST') {
-      return new Response('Method not allowed', { status: 405 });
-    }
-    const origin = request.headers.get('Origin') || '';
-    if (env.ALLOWED_ORIGIN &amp;&amp; origin &amp;&amp; origin !== env.ALLOWED_ORIGIN) {
-      return new Response(JSON.stringify({ error: 'Origin not allowed' }), {
-        status: 403,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
-    const body = await request.text();
-    const apiKey = env.ANTHROPIC_API_KEY || request.headers.get('x-api-key');
-    if (!apiKey) {
-      return new Response(JSON.stringify({ error: 'No API key configured' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json', ...corsHeaders }
-      });
-    }
-    const resp = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body
-    });
-    const data = await resp.text();
-    return new Response(data, {
-      status: resp.status,
-      headers: {
-        'Content-Type': 'application/json',
-        ...corsHeaders,
-      }
-    });
-  }
-};</pre>`;
+  el.innerHTML = `<strong>Family-wide AI through a Cloudflare Worker</strong><br>
+Use <code>workers/family-worker.js</code> from this app's repository, not a hand-written proxy: it only forwards Claude requests, and it also handles Calendar, Sonos, the natural voice and recipe import. <code>docs/self-hosting.md</code> has the steps: deploy it, add the <code>ANTHROPIC_API_KEY</code> secret, and set <code>ALLOWED_ORIGIN</code> to <code>${esc(location.origin)}</code>.<br>
+Running your own copy of the site? Put the Worker's address in <code>aiWorkerUrl</code> in config.js. Otherwise paste its https:// address above; it applies to the whole family.`;
 }
 
 async function callClaude(userPrompt, opts = {}) {
@@ -2478,9 +2569,8 @@ async function smartMealPlan() {
 
   // Schedule + weather context so the reasons can be specific ("quick dinner — soccer at 6")
   const emptyDks = new Set(emptyDays.map(d => d.dk));
-  const weekEvents = (gcalEvents || [])
-    .filter(ev => emptyDks.has((ev.start || '').substring(0, 10)))
-    .map(ev => `${(ev.start || '').substring(0, 10)}: ${ev.title}${ev.allDay ? ' (all day)' : ' at ' + new Date(ev.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`)
+  const weekEvents = emptyDays.flatMap(d => fmEventsOn(d.dk)
+    .map(ev => `${d.dk}: ${ev.title}${ev.allDay ? ' (all day)' : ' at ' + new Date(ev.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`))
     .join('\n');
   let weekWeather = '';
   if (weatherCache && weatherCache.daily) {
@@ -2663,7 +2753,7 @@ No markdown, no explanation, just JSON.`;
     subs.forEach((sub, i) => {
       html += `<div style="padding:10px;background:var(--bg);border-radius:var(--radius);margin-bottom:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">`;
       html += `<div><strong style="font-size:14px;">${esc(sub.name)}</strong><div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">${esc(sub.note || '')}</div></div>`;
-      html += `<button class="btn btn-sm btn-primary" onclick="applySubstitution('${esc(sub.name).replace(/'/g,"\\'")}')">Use this</button>`;
+      html += `<button class="btn btn-sm btn-primary" onclick="applySubstitution(${jsArg(sub.name)})">Use this</button>`;
       html += `</div>`;
     });
     html += `<p style="font-size:11px;color:var(--text-secondary);margin-top:8px;">Clicking "Use this" will update the recipe and your grocery list.</p>`;
@@ -2763,8 +2853,7 @@ async function rewriteRecipeSteps(id, btn) {
   if (btn) { btn.disabled = true; btn.textContent = '⏳ Rewriting…'; }
   const oldNotes = r.notes;
   try {
-    r.notes = ''; // so the generator treats it as fresh
-    await generateStepsForRecipe(r);
+    await generateStepsForRecipe(r); // the prompt doesn't use the old steps, so they stay in place meanwhile
     const live = data.recipes.find(x => x.id === id) || r;
     live.prevNotes = oldNotes;
     persist();
@@ -2901,12 +2990,12 @@ Reply ONLY as JSON:
       html += `<div style="padding:12px;background:var(--bg);border-radius:var(--radius);margin-bottom:10px;">`;
       html += `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">`;
       html += `<strong style="font-size:15px;">${esc(idea.name)}${bookRecipe ? ' <span style="font-size:10px;color:var(--accent);background:var(--accent-light);padding:1px 6px;border-radius:4px;">in your book</span>' : ''}</strong>`;
-      if (bookRecipe) html += `<button class="btn btn-sm btn-primary" style="flex-shrink:0;" onclick="closeFridgeIdeas();showRecipeDetail('${bookRecipe.id}')">Open</button>`;
+      if (bookRecipe) html += `<button class="btn btn-sm btn-primary" style="flex-shrink:0;" onclick="closeFridgeIdeas();showRecipeDetail(${jsArg(bookRecipe.id)})">Open</button>`;
       html += `</div>`;
       if (idea.note) html += `<div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">${esc(idea.note)}</div>`;
       if (idea.uses && idea.uses.length) html += `<div style="font-size:12px;margin-top:5px;">✅ Uses: ${esc(idea.uses.join(', '))}</div>`;
       if (idea.missing && idea.missing.length) {
-        html += `<div style="font-size:12px;margin-top:2px;">🛒 Missing: ${esc(idea.missing.join(', '))} <button onclick='addMissingToGrocery(${JSON.stringify(idea.missing).replace(/'/g, "\\'")})' style="background:none;border:none;color:var(--blue);font-size:11px;cursor:pointer;">+ add to list</button></div>`;
+        html += `<div style="font-size:12px;margin-top:2px;">🛒 Missing: ${esc(idea.missing.join(', '))} <button onclick="addMissingToGrocery(${escAttr(JSON.stringify(idea.missing))})" style="background:none;border:none;color:var(--blue);font-size:11px;cursor:pointer;">+ add to list</button></div>`;
       }
       html += `</div>`;
     });
@@ -3206,10 +3295,10 @@ async function testBlogFeeds() {
           html += `<div style="font-size:11px;color:green;">✅ rss2json + ${esc(shortUrl)}: ${j.items.length} items — "${esc(j.items[0].title)}"</div>`;
           break;
         } else {
-          html += `<div style="font-size:11px;color:orange;">⚠️ rss2json + ${esc(shortUrl)}: ${j.message || 'no items'}</div>`;
+          html += `<div style="font-size:11px;color:orange;">⚠️ rss2json + ${esc(shortUrl)}: ${esc(j.message || 'no items')}</div>`;
         }
       } catch(e) {
-        html += `<div style="font-size:11px;color:red;">❌ rss2json + ${esc(shortUrl)}: ${e.message}</div>`;
+        html += `<div style="font-size:11px;color:red;">❌ rss2json + ${esc(shortUrl)}: ${esc(e.message)}</div>`;
       }
       // Test XML via corsproxy
       try {
@@ -3223,7 +3312,7 @@ async function testBlogFeeds() {
           html += `<div style="font-size:11px;color:orange;">⚠️ corsproxy XML + ${esc(shortUrl)}: got ${txt.length} bytes but no parseable items</div>`;
         }
       } catch(e) {
-        html += `<div style="font-size:11px;color:red;">❌ corsproxy XML + ${esc(shortUrl)}: ${e.message}</div>`;
+        html += `<div style="font-size:11px;color:red;">❌ corsproxy XML + ${esc(shortUrl)}: ${esc(e.message)}</div>`;
       }
     }
     html += '</div>';
@@ -3356,7 +3445,7 @@ async function importFromUrl() {
     document.getElementById('recipeUrl').value=url;
     document.getElementById('recipeNotes').value=notes;
     document.getElementById('deleteRecipeBtn').style.display='none';
-    document.getElementById('recipeCuisine').innerHTML='<option value="">Select a cuisine...</option>'+getCuisines().map(c=>`<option>${c}</option>`).join('');
+    document.getElementById('recipeCuisine').innerHTML='<option value="">Select a cuisine...</option>'+getCuisines().map(c=>`<option>${esc(c)}</option>`).join('');
     document.getElementById('ingredientRows').innerHTML='';
     ingredients.forEach(i=>addIngredientRow(i.name,i.quantity,i.category));
     if(!ingredients.length)addIngredientRow();
@@ -3539,7 +3628,7 @@ function renderMealPlan() {
       if (selectedCuisine === '★ Standards') filteredRecipes = data.recipes.filter(r=>standardIds.has(r.id));
       else if (selectedCuisine) filteredRecipes = data.recipes.filter(r=>r.cuisine===selectedCuisine);
       else filteredRecipes = data.recipes;
-      html+=`<select onchange="setMeal('${dk}',this.value)"><option value="">— pick a recipe —</option>${filteredRecipes.map(r=>`<option value="${r.id}" ${currentId===r.id?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`;
+      html+=`<select onchange="setMeal('${dk}',this.value)"><option value="">— pick a recipe —</option>${filteredRecipes.map(r=>`<option value="${escAttr(r.id)}" ${currentId===r.id?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`;
       // Claude's reasoning for this pick + one-tap swap to the alternate
       if (meals.length && meals[0].reason) {
         const alt = meals[0].altId ? data.recipes.find(r=>r.id===meals[0].altId) : null;
@@ -3549,30 +3638,30 @@ function renderMealPlan() {
       // DoorDash mode — restaurant dropdown + cost/items
       const ddRests = ensureDD().restaurants;
       const filteredRests = selectedCuisine && selectedCuisine !== '★ Standards' ? ddRests.filter(r=>r.cuisine===selectedCuisine) : ddRests;
-      const currentRest = order ? order.restaurant : '';
+      const currentRest = ddRest(order);
 
       if (order && currentRest && !order._editing) {
         html+=`<div class="dd-logged"><span class="dd-restaurant">${esc(currentRest)}</span>${order.items?' · '+esc(order.items):''}${order.cost?' · <span class="dd-cost">$'+Number(order.cost).toFixed(2)+'</span>':''}</div>`;
-        html+=`<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" style="font-size:12px;background:#ff3008;" onclick="openDoorDash('${esc(currentRest).replace(/'/g,"\\'")}')">🛵 Open DoorDash</button><button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button></div>`;
+        html+=`<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" style="font-size:12px;background:#ff3008;" onclick="openDoorDash(${jsArg(currentRest)})">🛵 Open DoorDash</button><button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button></div>`;
       } else {
         // Restaurant picker
         html+=`<select onchange="setDDRestaurant('${dk}',this.value)"><option value="">— pick a restaurant —</option>${filteredRests.map(r=>`<option ${currentRest===r.name?'selected':''}>${esc(r.name)}</option>`).join('')}<option value="__custom__"${!currentRest||filteredRests.some(r=>r.name===currentRest)?'':' selected'}>Other...</option></select>`;
         // If custom or editing, show text input
         const isCustom = currentRest && !ddRests.some(r=>r.name===currentRest);
         if (isCustom || (order && order._editing)) {
-          html+=`<input type="text" id="dd-rest-${dk}" placeholder="Restaurant name" value="${esc(currentRest)}" onchange="saveDoorDash('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;">`;
+          html+=`<input type="text" id="dd-rest-${dk}" placeholder="Restaurant name" value="${escAttr(currentRest)}" onchange="saveDoorDash('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;">`;
         }
-        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?order.cost:''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?esc(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
+        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?escAttr(order.cost):''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?escAttr(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
       }
     } else {
       // Eating Out mode — restaurant name + optional notes
-      const currentRest = order ? order.restaurant : '';
+      const currentRest = ddRest(order);
       if (order && currentRest && !order._editing) {
         html+=`<div class="dd-logged"><span class="dd-restaurant">${esc(currentRest)}</span>${order.items?' · '+esc(order.items):''}</div>`;
         html+=`<button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button>`;
       } else {
-        html+=`<input type="text" id="eo-rest-${dk}" placeholder="Where are you eating?" value="${esc(currentRest)}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;">`;
-        html+=`<input type="text" id="eo-what-${dk}" placeholder="Notes (optional)" value="${order?esc(order.items||''):''}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;margin-top:6px;">`;
+        html+=`<input type="text" id="eo-rest-${dk}" placeholder="Where are you eating?" value="${escAttr(currentRest)}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;">`;
+        html+=`<input type="text" id="eo-what-${dk}" placeholder="Notes (optional)" value="${order?escAttr(order.items||''):''}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;margin-top:6px;">`;
       }
     }
     html+=`</div></div>`;
@@ -3628,7 +3717,7 @@ function saveDoorDash(dk) {
   const restEl = document.getElementById('dd-rest-'+dk);
   const costEl = document.getElementById('dd-cost-'+dk);
   const whatEl = document.getElementById('dd-what-'+dk);
-  if(restEl) order.restaurant = restEl.value;
+  if(restEl) order.restaurant = restEl.value.trim();
   if(costEl) order.cost = costEl.value ? parseFloat(costEl.value) : null;
   if(whatEl) order.items = whatEl.value;
   delete order._editing;
@@ -3641,7 +3730,7 @@ function saveEatingOut(dk) {
   if(!order) { order={date:dk,restaurant:'',cost:null,items:'',mode:'eatingout'}; dd.orders.push(order); }
   const restEl = document.getElementById('eo-rest-'+dk);
   const whatEl = document.getElementById('eo-what-'+dk);
-  if(restEl) order.restaurant = restEl.value;
+  if(restEl) order.restaurant = restEl.value.trim();
   if(whatEl) order.items = whatEl.value;
   order.mode = 'eatingout';
   delete order._editing;
@@ -3908,7 +3997,7 @@ function combineQuantities(qs) {
 }
 
 function getGroceryItems() {
-  const items = {};
+  const items = Object.create(null); // an ingredient called 'constructor' is just an ingredient
   const ddDates = new Set((data.doordash||{orders:[]}).orders.map(o=>o.date));
   // Iterate from groceryStart to groceryEnd
   const cursor = new Date(groceryStart);
@@ -3919,6 +4008,7 @@ function getGroceryItems() {
         const r = data.recipes.find(x => x.id === m.recipeId);
         if (!r) return;
         r.ingredients.forEach(ing => {
+          if (!ing.name) return;
           const key = ing.name.toLowerCase();
           if (!items[key]) items[key] = { name: ing.name, quantities: [], category: ing.category };
           if (ing.quantity) items[key].quantities.push(ing.quantity);
@@ -3944,14 +4034,14 @@ function renderGrocery() {
   CATEGORIES.forEach(cat => {
     const ci = byCategory[cat]; if (!ci || !ci.length) return;
     ci.sort((a,b) => a.name.localeCompare(b.name));
-    const catDone = ci.filter(i => data.checkedItems[i.name.toLowerCase()]).length;
+    const catDone = ci.filter(i => gChecked(i.name.toLowerCase())).length;
     total += ci.length; done += catDone;
     const allDone = catDone === ci.length;
     html += `<div class="grocery-category ${allDone ? 'collapsed' : ''}"><h3 onclick="this.parentElement.classList.toggle('collapsed')">${cat}<span class="cat-count">${catDone}/${ci.length}</span><span class="cat-chevron">▾</span></h3>`;
     ci.forEach(item => {
       const key = item.name.toLowerCase();
-      const checked = data.checkedItems[key] ? 'checked' : '';
-      html += `<div class="grocery-item ${checked}" data-key="${esc(key)}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}" onclick="toggleCheck(this,'${esc(key)}')"><span class="gcheck"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="item-name">${esc(item.name)}</span><span class="item-qty">${esc(combineQuantities(item.quantities))}</span>${item.isExtra ? `<button onclick="event.stopPropagation();removeGroceryExtra('${esc(key)}')" style="margin-left:auto;background:none;border:none;color:var(--red);font-size:16px;padding:2px 6px;flex-shrink:0;">✕</button>` : ''}</div>`;
+      const checked = gChecked(key) ? 'checked' : '';
+      html += `<div class="grocery-item ${checked}" data-key="${escAttr(key)}" role="checkbox" aria-checked="${checked ? 'true' : 'false'}" onclick="toggleCheck(this,${jsArg(key)})"><span class="gcheck"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span><span class="item-name">${esc(item.name)}</span><span class="item-qty">${esc(combineQuantities(item.quantities))}</span>${item.isExtra ? `<button onclick="event.stopPropagation();removeGroceryExtra(${jsArg(key)})" style="margin-left:auto;background:none;border:none;color:var(--red);font-size:16px;padding:2px 6px;flex-shrink:0;">✕</button>` : ''}</div>`;
     });
     html += '</div>';
   });
@@ -3996,11 +4086,14 @@ function celebrateGroceryDone() {
   toast('List complete — nice work! 🎉');
 }
 
+// Ticked on the list: only the list's own keys count, so an item called 'constructor' isn't ticked by Object.prototype
+const gChecked = k => Object.prototype.hasOwnProperty.call(data.checkedItems, k) && !!data.checkedItems[k];
 function toggleCheck(el, key) {
-  data.checkedItems[key] = !data.checkedItems[key];
+  const v = !gChecked(key);
+  Object.defineProperty(data.checkedItems, key, { value: v, writable: true, enumerable: true, configurable: true }); // also for '__proto__'
   // Quick DOM update without full re-render
-  el.classList.toggle('checked', !!data.checkedItems[key]);
-  el.setAttribute('aria-checked', data.checkedItems[key] ? 'true' : 'false');
+  el.classList.toggle('checked', v);
+  el.setAttribute('aria-checked', v ? 'true' : 'false');
   persist();
   const { done, total } = updateGroceryProgress();
   if (total > 0 && done === total && !_groceryCelebrated) { _groceryCelebrated = true; celebrateGroceryDone(); }
@@ -4044,7 +4137,7 @@ function copyGroceryList() {
 function renderStaples() {
   const el=document.getElementById('staplesList');
   if(!data.staples||!data.staples.length){el.innerHTML='<p style="font-size:14px;color:var(--text-secondary);">No staples yet.</p>';return;}
-  el.innerHTML=data.staples.map((s,i)=>`<div class="staple-row"><input type="text" placeholder="Item" value="${esc(s.name)}" onchange="updateStaple(${i},'name',this.value)"><input type="text" placeholder="Qty" value="${esc(s.quantity||'')}" onchange="updateStaple(${i},'quantity',this.value)"><select onchange="updateStaple(${i},'category',this.value)">${CATEGORIES.map(c=>`<option ${c===(s.category||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="removeStaple(${i})">&times;</button></div>`).join('');
+  el.innerHTML=data.staples.map((s,i)=>`<div class="staple-row"><input type="text" placeholder="Item" value="${escAttr(s.name)}" onchange="updateStaple(${i},'name',this.value)"><input type="text" placeholder="Qty" value="${escAttr(s.quantity||'')}" onchange="updateStaple(${i},'quantity',this.value)"><select onchange="updateStaple(${i},'category',this.value)">${CATEGORIES.map(c=>`<option ${c===(s.category||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="removeStaple(${i})">&times;</button></div>`).join('');
 }
 function addStapleRow(){if(!data.staples)data.staples=[];data.staples.push({name:'',quantity:'',category:'Other'});persist();renderStaples();}
 function updateStaple(i,field,value){if(data.staples[i]){data.staples[i][field]=value;persist();}}
@@ -4182,7 +4275,10 @@ function loadSampleData() {
 // ===========================================================================
 // UTILITIES
 // ===========================================================================
-function esc(s){if(!s)return'';const d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function esc(s){return s==null?'':String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// For a value inside an HTML attribute (quotes too), and for a string passed to a function in an onclick="…"
+const escAttr = s => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const jsArg = s => escAttr(JSON.stringify(String(s == null ? '' : s)));
 // Chat histories survive reloads (keep the last 40 messages)
 function loadChatHistory(key){try{const h=JSON.parse(LS.getItem(key));return Array.isArray(h)?h:[];}catch(e){return [];}}
 function saveChatHistory(key,hist){try{LS.setItem(key,JSON.stringify(hist.slice(-40)));}catch(e){}}
@@ -4191,9 +4287,9 @@ function safeUrl(u){if(!u)return'';try{const p=new URL(u,location.href);if(p.pro
 // Deep link into DoorDash — to a restaurant search when known, else the home page.
 // Universal links open the DoorDash app on phones when it's installed.
 function doordashUrl(name){
-  if(!name) return 'https://www.doordash.com/';
   // /search/store/<name>/ returns real results; strip apostrophes (incl. curly) which hurt the match
-  const q = name.replace(/[‘’'`]/g,'').trim().replace(/\s+/g,' ');
+  const q = (name || '').replace(/[‘’'`]/g,'').trim().replace(/\s+/g,' ');
+  if(!q) return 'https://www.doordash.com/';
   return 'https://www.doordash.com/search/store/' + encodeURIComponent(q) + '/';
 }
 function openDoorDash(name){ window.open(doordashUrl(name), '_blank', 'noopener'); }
@@ -4367,7 +4463,13 @@ function unlockAudio() {
     } catch (e) {}
   }
 }
-document.addEventListener('touchstart', unlockAudio, { passive: true });
+// On a tap's touchend, not touchstart: iOS only counts a finished tap as a gesture, and a muted play() on
+// touchstart can succeed without unlocking anything, which left the bell silent later. Not on the end
+// of a scroll either, which may not count. (The touchstart listener also lets iOS show :active presses.)
+let _tapXY = null; // where a one-finger touch started; cleared once it moves more than 10px (a scroll or drag)
+document.addEventListener('touchstart', e => { const t = e.touches[0]; _tapXY = t && e.touches.length === 1 ? [t.clientX, t.clientY] : null; }, { passive: true });
+document.addEventListener('touchmove', e => { const t = e.touches[0]; if (_tapXY && t && Math.hypot(t.clientX - _tapXY[0], t.clientY - _tapXY[1]) > 10) _tapXY = null; }, { passive: true });
+document.addEventListener('touchend', () => { if (_tapXY) unlockAudio(); _tapXY = null; }, { passive: true });
 document.addEventListener('click', unlockAudio);
 document.addEventListener('visibilitychange', () => {
   // Coming back to the app: revive a context iOS suspended while we were away
@@ -4379,7 +4481,8 @@ function playBeepBurst() {
     if (!_audioCtx) unlockAudio();
     const a = _audioCtx;
     if (!a) return false;
-    if (a.state !== 'running') { try { a.resume(); } catch (e) {} }
+    // A paused context would queue these and play every missed beep at once on the next tap
+    if (a.state !== 'running') { try { a.resume(); } catch (e) {} return false; }
     [880, 880, 1175].forEach((f, i) => {
       const o = a.createOscillator(), g = a.createGain();
       o.connect(g); g.connect(a.destination); o.type = 'sine'; o.frequency.value = f;
@@ -4511,7 +4614,7 @@ function renderCookStep() {
   }
   // No saved steps? Offer to have Claude write them right here.
   if (!(recipe.notes || '').trim() && aiAvailable()) {
-    html += `<button class="btn btn-primary" style="margin-top:18px;align-self:flex-start;font-size:16px;padding:12px 20px;" onclick="generateRecipeSteps('${recipe.id}', this)">✨ Write steps with AI</button>`;
+    html += `<button class="btn btn-primary" style="margin-top:18px;align-self:flex-start;font-size:16px;padding:12px 20px;" onclick="generateRecipeSteps(${jsArg(recipe.id)}, this)">✨ Write steps with AI</button>`;
   }
   document.getElementById('cookStep').innerHTML = html;
   document.getElementById('cookPrevBtn').style.visibility = idx === 0 ? 'hidden' : 'visible';
@@ -4623,7 +4726,7 @@ function speakCurrentStep() {
 // ===========================================================================
 // FRIDGE DISPLAY MODE
 // ===========================================================================
-let _fmTimer = null, _fmRefresh = null, _fmRotate = null, _fmSaverCheck = null, _fmDrift = null;
+let _fmTimer = null, _fmRefresh = null, _fmSaverCheck = null, _fmDrift = null;
 function fridgeOpen() { const el = document.getElementById('fridgeMode'); return !!(el && el.classList.contains('open')); }
 
 function openFridgeMode() {
@@ -4631,7 +4734,6 @@ function openFridgeMode() {
   renderFridgeMode();
   _fmTimer = setInterval(renderFridgeClock, 15000);
   _fmRefresh = setInterval(() => { fetchWeather(); fetchCalendarEvents(); renderFridgeMode(); }, 5 * 60 * 1000);
-  _fmRotate = setInterval(rotateFridgeCards, 45000);
   _fmSaverCheck = setInterval(checkFridgeSaver, 30000);
   fmNoteActivity();
   acquireCookWakeLock(); // keep the display awake too
@@ -4641,8 +4743,8 @@ function openFridgeMode() {
 
 function closeFridgeMode() {
   document.getElementById('fridgeMode').classList.remove('open');
-  clearInterval(_fmTimer); clearInterval(_fmRefresh); clearInterval(_fmRotate); clearInterval(_fmSaverCheck);
-  hideFridgeAmbient();
+  clearInterval(_fmTimer); clearInterval(_fmRefresh); clearInterval(_fmSaverCheck);
+  hideFridgeAmbient(); closeFridgeDay();
   if (_cookWakeLock && !_cook) { _cookWakeLock.release().catch(()=>{}); _cookWakeLock = null; }
   try { LS.removeItem('mp_fridge_mode'); } catch(e) {}
 }
@@ -4665,12 +4767,15 @@ function checkFridgeSaver() {
   if (document.getElementById('fmAmbient').classList.contains('open')) return;
   if (typeof _cook !== 'undefined' && _cook) return;                     // mid-recipe: keep the steps up
   if (document.getElementById('fmAppPanel').classList.contains('open')) return; // watching live appliance temps
+  const sheet = document.getElementById('fmRecipe');
+  if (sheet && sheet.classList.contains('open') && Date.now() - _fmLastActivity < Math.max(delay, 20 * 60000)) return; // reading a recipe: keep it up a while longer
   const gIn = document.getElementById('fmGroceryInput');
   if (gIn && (gIn.value || document.activeElement === gIn)) return;      // half-typed grocery item
   if (Date.now() - _fmLastActivity >= delay) showFridgeAmbient();
 }
 
 function showFridgeAmbient() {
+  closeFridgeDay();
   const el = document.getElementById('fmAmbient');
   el.classList.add('open');
   renderAmbientClock();
@@ -4687,6 +4792,9 @@ function hideFridgeAmbient() {
 
 function wakeFridgeMode(ev) {
   if (ev) ev.stopPropagation();
+  // A touch that wakes the screen must not also press what was under it: once the dark screen
+  // hides, the browser sends that tap's mousedown/click (focus, buttons) to whatever is there.
+  if (ev && ev.pointerType === 'touch') document.getElementById('fmAmbient').addEventListener('touchend', e => e.preventDefault(), { once: true });
   hideFridgeAmbient();
   fmNoteActivity();
   renderFridgeMode();
@@ -4857,7 +4965,7 @@ function populateVoicePicker() {
   const voices = (speechSynthesis.getVoices() || []).filter(v => /^en[-_]?/i.test(v.lang));
   const saved = LS.getItem('fact_voice') || '';
   sel.innerHTML = '<option value="">Auto (best available)</option>' +
-    voices.map(v => `<option value="${esc(v.name)}" ${v.name === saved ? 'selected' : ''}>${esc(v.name)}${v.localService ? '' : ' (online)'}</option>`).join('');
+    voices.map(v => `<option value="${escAttr(v.name)}" ${v.name === saved ? 'selected' : ''}>${esc(v.name)}${v.localService ? '' : ' (online)'}</option>`).join('');
 }
 if ('speechSynthesis' in window) { try { speechSynthesis.onvoiceschanged = populateVoicePicker; speechSynthesis.getVoices(); } catch (e) {} }
 // Returns {start, dinner} Date objects for today, or null if cook time unknown.
@@ -4900,20 +5008,58 @@ function maybeReadFactAloud(now) {
   }
 }
 
-// --- Card rotation state ---
-let _fmRotIdx = 0, _fmAnimateNext = false;
-function rotateFridgeCards() {
-  if (document.hidden) return;
-  if (document.getElementById('fmAmbient').classList.contains('open')) return;
-  if (!document.getElementById('fridgeMode').classList.contains('open')) return;
-  const gIn = document.getElementById('fmGroceryInput');
-  if (gIn && (gIn.value || document.activeElement === gIn)) return; // don't yank a half-typed item away
-  _fmRotIdx = (_fmRotIdx + 1) % 3;
-  _fmAnimateNext = true;
-  renderFridgeMode();
+// --- Kitchen display helpers ---
+// What's for dinner on a day: {kind:'cook', recipe}, {kind:'doordash'|'eatingout', order}, or null
+function fmDinnerOn(k) {
+  const dd = (data.doordash || { orders: [] }).orders.find(o => o.date === k);
+  if (dd) return { kind: dd.mode === 'eatingout' ? 'eatingout' : 'doordash', order: dd };
+  const m = (data.mealPlan[k] || [])[0];
+  const r = m ? data.recipes.find(x => x.id === m.recipeId) : null;
+  return r ? { kind: 'cook', recipe: r } : null;
 }
+// Calendar events on a local day, including every day of a multi-day all-day event; all-day first
+function fmEventsOn(k) {
+  return (gcalEvents || []).filter(ev => {
+    const s0 = (ev.start || '').substring(0, 10);
+    if (ev.allDay) { const e0 = (ev.end || '').substring(0, 10); return s0 <= k && (e0 ? k < e0 : k === s0); } // end is exclusive
+    return ev.start && dateKey(new Date(ev.start)) === k;
+  }).sort((a, b) => (a.allDay !== b.allDay) ? (a.allDay ? -1 : 1) : (new Date(a.start) - new Date(b.start)));
+}
+// Connected = a live token, a durable (refresh-token) connection, or an old-style token that hasn't expired
+function gcalConnected() {
+  if (gcalToken) return true;
+  const v2 = gcalV2Tokens(); if (v2 && v2.refresh_token) return true;
+  try { const t = JSON.parse(LS.getItem('gcal_token') || 'null'); return !!(t && t.expires_at > Date.now()); } catch (e) { return false; }
+}
+function fmShortTime(d) { let h = d.getHours(); const m = d.getMinutes(), ap = h < 12 ? 'am' : 'pm'; h = h % 12 || 12; return h + (m ? ':' + String(m).padStart(2, '0') : '') + ap; }
+function fmDayOffset(n) { const d = new Date(); d.setDate(d.getDate() + n); return d; }
+// Keep the wall display on one screen: on a busy day, trim step by step (finished events,
+// then extra week-ahead events, then today's list and the fact) and stop at the first that fits.
+// Then, if Today has two or more events, the fact steps aside and Today gets its events back.
+// If nothing fits (an upright iPad), the page scrolls and shows everything still to come.
+const FM_FIT_LEVELS = [{ todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 3 }, { hidePast: 1, todayCap: 4, waCap: 2 },
+  { hidePast: 1, todayCap: 4, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 3, waCap: 2, tight: 1 }, { hidePast: 1, todayCap: 2, waCap: 2, tight: 1 },
+  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 },
+  { hidePast: 1, todayCap: 4, waCap: 2, tight: 1, noFact: 1 }, { hidePast: 1, todayCap: 3, waCap: 1, tight: 1, noFact: 1 }, { hidePast: 1, todayCap: 2, waCap: 1, tight: 1, noFact: 1 },
+  { hidePast: 1, todayCap: 2, waCap: 1, tight: 1 }];
+let _fmFit = FM_FIT_LEVELS[0], _fmFitting = false;
+function fmFitScreen() {
+  const fm = document.getElementById('fridgeMode');
+  if (_fmFitting || !fm || !fm.classList.contains('open') || matchMedia('(max-width: 560px)').matches) return; // phones may scroll
+  _fmFitting = true;
+  try {
+    let i = Math.max(0, FM_FIT_LEVELS.indexOf(_fmFit));
+    while (fm.scrollHeight > fm.clientHeight + 1 && i < FM_FIT_LEVELS.length - 1) { _fmFit = FM_FIT_LEVELS[++i]; renderFridgeMode(); }
+    // Scrolls anyway (an upright iPad): trimming only hides things, so show everything still to come
+    if (fm.scrollHeight > fm.clientHeight + 1 && i > 1) { _fmFit = FM_FIT_LEVELS[1]; renderFridgeMode(); }
+  } finally { _fmFitting = false; }
+}
+let _fmResizeT = null;
+window.addEventListener('resize', () => { clearTimeout(_fmResizeT); _fmResizeT = setTimeout(() => { if (fridgeOpen()) renderFridgeMode(); }, 250); });
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (fridgeOpen()) renderFridgeMode(); });
 
 function renderFridgeMode() {
+  if (!_fmFitting) _fmFit = FM_FIT_LEVELS[0];
   renderFridgeClock();
   const todayKey = dateKey(new Date());
 
@@ -4922,16 +5068,20 @@ function renderFridgeMode() {
   const tonight = meals.length ? data.recipes.find(r => r.id === meals[0].recipeId) : null;
 
   // Today's calendar events
-  const todays = (gcalEvents || []).filter(ev => (ev.start || '').substring(0, 10) === todayKey)
-    .sort((a, b) => (a.start > b.start ? 1 : -1))
-    .slice(0, 6);
+  const nowMs = Date.now();
+  const isPast = ev => !ev.allDay && (ev.end ? new Date(ev.end) : new Date(new Date(ev.start).getTime() + 36e5)) < nowMs;
+  const todaysAll = fmEventsOn(todayKey).filter(ev => !(_fmFit.hidePast && isPast(ev)));
+  // When there isn't room for all, keep upcoming timed events first, then all-day, then finished; show them in order
+  const rank = ev => isPast(ev) ? 2 : ev.allDay ? 1 : 0;
+  const keep = new Set([...todaysAll].sort((a, b) => rank(a) - rank(b) || (new Date(a.start) - new Date(b.start))).slice(0, _fmFit.todayCap));
+  const todays = todaysAll.filter(ev => keep.has(ev));
   const evHtml = todays.length
     ? todays.map(ev => {
         const time = ev.allDay ? 'All day' : new Date(ev.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
         const dot = (gcalSelectedIds.length > 1) ? '<span class="cal-dot" style="background:' + esc(ev.calColor || 'var(--blue)') + ';"></span>' : '';
-        return `<div>${dot}<strong>${esc(time)}</strong> ${esc(ev.title)}</div>`;
-      }).join('')
-    : '<div style="color:var(--text-secondary);">Nothing scheduled 🎈</div>';
+        return `<div class="fm-ev${isPast(ev) ? ' fm-past' : ''}">${dot}<strong>${esc(time)}</strong> ${esc(ev.title)}</div>`;
+      }).join('') + (todaysAll.length > todays.length ? `<div class="fm-more">+${todaysAll.length - todays.length} more</div>` : '')
+    : `<div style="color:var(--text-secondary);">${fmEventsOn(todayKey).length ? 'All done for today ✓' : 'Nothing scheduled 🎈'}</div>`;
 
   // Weather — hero (today) + forecast strip with animated icons
   let heroHtml = '<div class="fm-wh-cond">No forecast yet</div>';
@@ -4946,14 +5096,13 @@ function renderFridgeMode() {
     heroHtml = `${fridgeWeatherIcon(code, 96)}
       <div>
         <div class="fm-wh-temp">${nowTemp}°<span style="font-size:18px;color:var(--text-secondary);"> now</span></div>
-        <div class="fm-wh-cond">${esc(WMO_LABELS[code] || '')}${rain > 30 ? ' · ' + rain + '% rain' : ''}</div>
-        <div class="fm-wh-hl">High ${Math.round(wd.temperature_2m_max[start])}° · Low ${Math.round(wd.temperature_2m_min[start])}°</div>
+        <div class="fm-wh-cond">${esc(WMO_LABELS[code] || '')}${rain > 30 ? ' · ' + rain + '% rain' : ''} · High ${Math.round(wd.temperature_2m_max[start])}° · Low ${Math.round(wd.temperature_2m_min[start])}°</div>
       </div>`;
     for (let i = start + 1; i < Math.min(start + 6, wd.time.length); i++) {
       const d = new Date(wd.time[i] + 'T12:00:00');
       fcHtml += `<div class="fm-fc">
         <div class="fm-fc-day">${SHORT_DAYS[d.getDay()]}</div>
-        <div style="display:flex;justify-content:center;margin:8px 0;">${fridgeWeatherIcon(wd.weathercode[i], 44)}</div>
+        <div class="fm-fc-ic">${fridgeWeatherIcon(wd.weathercode[i], 44)}</div>
         <div class="fm-fc-hl">${Math.round(wd.temperature_2m_max[i])}° <span class="fm-fc-lo">${Math.round(wd.temperature_2m_min[i])}°</span></div>
       </div>`;
     }
@@ -4966,18 +5115,18 @@ function renderFridgeMode() {
   const gVal = gIn ? gIn.value : '';
   const gFocused = gIn && document.activeElement === gIn;
 
-  // Tonight's dinner — reflect cooking, DoorDash, or eating out
+  // Tonight's dinner — reflect cooking, DoorDash, or eating out. Words on the left, buttons on the right.
   const todayDD = (data.doordash || { orders: [] }).orders.find(o => o.date === todayKey);
-  let dinnerLabel = "Tonight's dinner", dinnerInner;
+  let dinnerLabel = "Tonight's dinner", dinnerMain, dinnerActions = '';
   if (todayDD && todayDD.mode === 'eatingout') {
     dinnerLabel = "Tonight — Eating out";
-    dinnerInner = `<div class="fm-dish">🍽️ ${todayDD.restaurant ? esc(todayDD.restaurant) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
+    dinnerMain = `<div class="fm-dish">🍽️ ${ddRest(todayDD) ? esc(ddRest(todayDD)) : 'Eating out'}</div>${todayDD.items ? '<div class="fm-dish-sub">' + esc(todayDD.items) + '</div>' : ''}`;
   } else if (todayDD) {
     dinnerLabel = "Tonight — DoorDash";
     const cost = todayDD.cost ? ' · $' + Number(todayDD.cost).toFixed(2) : '';
-    dinnerInner = `<div class="fm-dish">🛵 ${todayDD.restaurant ? esc(todayDD.restaurant) : 'DoorDash night'}</div>
-       ${(todayDD.items || todayDD.cost) ? '<div class="fm-dish-sub">' + esc(todayDD.items || '') + cost + '</div>' : ''}
-       <button class="fm-cook-btn" style="background:#ff3008;" onclick="openDoorDash('${todayDD.restaurant ? esc(todayDD.restaurant).replace(/'/g,"\\'") : ''}')">🛵 Open DoorDash</button>`;
+    dinnerMain = `<div class="fm-dish">🛵 ${ddRest(todayDD) ? esc(ddRest(todayDD)) : 'DoorDash night'}</div>
+       ${(todayDD.items || todayDD.cost) ? '<div class="fm-dish-sub">' + esc(todayDD.items || '') + cost + '</div>' : ''}`;
+    dinnerActions = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${todayKey}')">🛵 Open DoorDash</button>`;
   } else {
     const cookMin = estimateCookMinutes(tonight);
     let metaLine = '';
@@ -4990,48 +5139,59 @@ function renderFridgeMode() {
     const subBits = [];
     if (tonight && tonight.cuisine) subBits.push(esc(tonight.cuisine));
     if (cookMin) subBits.push('⏱ ' + cookMin + ' min');
-    dinnerInner = tonight
+    dinnerMain = tonight
       ? `<div class="fm-dish">${esc(tonight.name)}</div>
          ${subBits.length ? '<div class="fm-dish-sub">' + subBits.join(' · ') + '</div>' : ''}
-         ${metaLine ? '<div class="fm-dish-meta">' + metaLine + '</div>' : ''}
-         <button class="fm-cook-btn" onclick="openCookMode('${tonight.id}')">👨‍🍳 Start cooking</button>`
+         ${metaLine ? '<div class="fm-dish-meta">' + metaLine + '</div>' : ''}`
       : `<div class="fm-dish">Not planned yet</div><div class="fm-dish-sub">Open the app to pick something</div>`;
+    if (tonight) dinnerActions = `<button class="fm-cook-btn" onclick="openCookMode(${jsArg(tonight.id)})">👨‍🍳 Start cooking</button>
+           <button class="fm-recipe-btn" onclick="openFridgeDay('${todayKey}')">📖 Recipe</button>`;
   }
 
-  // This week — the next few dinners, so the plan is glanceable from the counter
+  // Dinners this week: the next four nights, each tappable for its recipe (or the order)
   let weekHtml = '';
   for (let i = 1; i <= 4; i++) {
-    const d = new Date(); d.setDate(d.getDate() + i);
-    const k = dateKey(d);
-    const dayMeals = data.mealPlan[k] || [];
-    const rec = dayMeals.length ? data.recipes.find(r => r.id === dayMeals[0].recipeId) : null;
-    const dd = (data.doordash || { orders: [] }).orders.find(o => o.date === k);
-    const dish = dd
-      ? (dd.mode === 'eatingout' ? '🍽️ ' : '🛵 ') + (dd.restaurant || (dd.mode === 'eatingout' ? 'Eating out' : 'DoorDash'))
-      : (rec ? rec.name : '—');
-    weekHtml += `<div class="fm-week-row"><span class="fm-week-day">${SHORT_DAYS[d.getDay()]}</span><span class="fm-week-dish">${esc(dish)}</span></div>`;
+    const d = fmDayOffset(i), k = dateKey(d), dn = fmDinnerOn(k);
+    const day = `<div class="fm-wd-day">${SHORT_DAYS[d.getDay()]}</div>`;
+    if (!dn) { weekHtml += `<div class="fm-wd fm-wd-empty">${day}<div class="fm-wd-dish">—</div></div>`; continue; }
+    // A night out with no restaurant picked shows its kind once, as the dish, not again as a tag
+    const kind = dn.kind === 'eatingout' ? '🍽️ Eating out' : dn.kind === 'doordash' ? '🛵 DoorDash' : '';
+    const rest = dn.kind === 'cook' ? '' : ddRest(dn.order);
+    const dish = dn.kind === 'cook' ? dn.recipe.name : (rest || kind);
+    const tag = kind && rest ? `<div class="fm-wd-tag">${kind}</div>` : '';
+    weekHtml += `<button class="fm-wd" onclick="openFridgeDay('${k}')">${day}<div class="fm-wd-dish">${esc(dish)}</div>${tag}</button>`;
   }
 
-  // Right column rotates through a pool of cards (two visible at a time) so the
-  // layout keeps gently changing — nothing sits on the same pixels for hours.
-  const anim = _fmAnimateNext ? ' fm-card-in' : '';
-  _fmAnimateNext = false;
-  const pool = [
-    `<div class="fm-card${anim}"><h4>Today</h4><div class="fm-list">${evHtml}</div></div>`,
-    `<div class="fm-card${anim}"><h4>Add to grocery</h4>
+  const calOn = gcalConnected();
+  document.getElementById('fridgeMode').classList.toggle('fm-nocal', !calOn);
+  document.getElementById('fmGrid').innerHTML = `
+    <div class="fm-card fm-dinner"><div class="fm-dinner-body"><div class="fm-dinner-main"><h4>${dinnerLabel}</h4>${dinnerMain}</div>${dinnerActions ? '<div class="fm-dinner-actions">' + dinnerActions + '</div>' : ''}</div></div>
+    <div class="fm-card fm-today">${calOn ? `<h4>Today</h4><div class="fm-list">${evHtml}</div>` : ''}<div class="fm-today-fact${_fmFit.tight ? ' fm-fact-tight' : ''}${_fmFit.noFact && calOn && todaysAll.length > 1 ? ' fm-fact-off' : ''}" id="fmFactSlot"${_fridgeFactText ? ` data-t="${escAttr(_fridgeFactText)}"` : ''}>${_fridgeFactText ? fmFactHtml(_fridgeFactText) : ''}</div></div>
+    <div class="fm-card fm-weekdin"><h4>Dinners this week</h4><div class="fm-wd-row">${weekHtml}</div></div>
+    <div class="fm-card fm-grocery"><h4>Add to grocery</h4>
       <div class="fm-add-row">
         <input id="fmGroceryInput" placeholder="We're out of…" enterkeyhint="done" onkeydown="if(event.key==='Enter'){fridgeAddItem();}">
         <button class="fm-add-go" onclick="fridgeAddItem()">Add</button>
       </div>
       <div class="fm-grocery-recent" id="fmGroceryRecent"></div>
-    </div>`,
-    `<div class="fm-card${anim}"><h4>This week</h4><div style="margin-top:2px;">${weekHtml}</div></div>`,
-  ];
-  const a = _fmRotIdx % pool.length, b = (_fmRotIdx + 1) % pool.length;
-  document.getElementById('fmGrid').innerHTML = `
-    <div class="fm-card fm-dinner"><h4>${dinnerLabel}</h4>${dinnerInner}</div>
-    ${pool[a]}
-    ${pool[b]}`;
+    </div>`;
+
+  // The week ahead: the next seven days of calendar events (only once Calendar is connected)
+  const wa = document.getElementById('fmWeekAhead');
+  if (wa) {
+    if (!calOn) { wa.style.display = 'none'; wa.innerHTML = ''; }
+    else {
+      let tiles = '';
+      for (let i = 1; i <= 7; i++) {
+        const d = fmDayOffset(i), evs = fmEventsOn(dateKey(d));
+        const label = i === 1 ? 'Tomorrow' : SHORT_DAYS[d.getDay()] + ' ' + d.getDate();
+        const shown = evs.slice(0, _fmFit.waCap).map(ev => `<div class="fm-wa-ev">${ev.allDay ? '' : '<strong>' + fmShortTime(new Date(ev.start)) + '</strong> '}${esc(ev.title)}</div>`).join('');
+        tiles += `<div class="fm-wa-day${i === 1 ? ' fm-wa-tomorrow' : ''}"><div class="fm-wa-label">${label}</div>${shown || '<div class="fm-wa-none">—</div>'}${evs.length > _fmFit.waCap ? `<div class="fm-more">+${evs.length - _fmFit.waCap} more</div>` : ''}</div>`;
+      }
+      wa.style.display = '';
+      wa.innerHTML = `<h4>📅 The week ahead</h4><div class="fm-wa-row">${tiles}</div>`;
+    }
+  }
 
   // restore the in-progress item and the just-added confirmation
   if (gVal || gFocused) { const n = document.getElementById('fmGroceryInput'); if (n) { n.value = gVal; if (gFocused) n.focus(); } }
@@ -5039,7 +5199,49 @@ function renderFridgeMode() {
   refreshFridgeFact();
   renderFridgeSonosRow();
   const appChip = document.getElementById('fmAppChip'); if (appChip) appChip.style.display = anovaConfigured() ? '' : 'none';
+  if (!_fmFitting) fmFitScreen();
+  // An open recipe sheet follows the new data too (plan changed on a phone, recipe deleted, midnight)
+  const sheet = document.getElementById('fmRecipe');
+  if (!_fmFitting && sheet && sheet.classList.contains('open') && _fmDayKey) openFridgeDay(_fmDayKey, true);
 }
+
+// --- Kitchen recipe sheet: tap a dinner to see its recipe (or the order) and start cooking ---
+function fmOpenDoorDash(k) { const o = (data.doordash || { orders: [] }).orders.find(x => x.date === k); openDoorDash(ddRest(o)); }
+let _fmDayKey = '';
+function openFridgeDay(k, refresh) {
+  const dn = fmDinnerOn(k); if (!dn) { if (refresh) closeFridgeDay(); return; }
+  _fmDayKey = k;
+  const when = k === dateKey(new Date()) ? "Tonight's dinner" : k === dateKey(fmDayOffset(1)) ? "Tomorrow's dinner"
+    : new Date(k + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' }) + "'s dinner";
+  let head, cols = '', action = '<span class="fmr-spacer"></span>';
+  if (dn.kind === 'cook') {
+    const r = dn.recipe, mins = estimateCookMinutes(r), url = safeUrl(r.url);
+    const meta = [r.cuisine ? esc(r.cuisine) : '', mins ? '⏱ ' + mins + ' min' : '', r.servings ? 'Serves ' + esc(String(r.servings)) : ''].filter(Boolean).join(' · ');
+    const ingr = (r.ingredients || []).filter(i => i && i.name)
+      .map(i => `<li>${i.quantity ? '<strong>' + esc(i.quantity) + '</strong> ' : ''}${esc(i.name)}</li>`).join('');
+    const steps = (r.notes || '').trim() ? parseCookSteps(r) : [];
+    head = `<div class="fmr-name">${esc(r.name)}</div>${meta ? `<div class="fmr-meta">${meta}</div>` : ''}
+      ${url ? `<div class="fmr-actions"><a class="fmr-link" href="${url}" target="_blank" rel="noopener">View original ↗</a></div>` : ''}`;
+    action = `<button class="fm-cook-btn" onclick="fmStartCooking(${jsArg(r.id)})">👨‍🍳 Start cooking</button>`;
+    cols = `<div class="fmr-col"><h4>Ingredients</h4>${ingr ? `<ul class="fmr-ingr">${ingr}</ul>` : '<p class="fmr-none">No ingredients listed.</p>'}</div>
+      <div class="fmr-col"><h4>Steps</h4>${steps.length ? `<ol class="fmr-steps">${steps.map(t => `<li>${esc(t)}</li>`).join('')}</ol>`
+        : '<p class="fmr-none">No steps saved yet. Add them in the app, or cook from the ingredients.</p>'}</div>`;
+  } else {
+    const o = dn.order, dd = dn.kind === 'doordash', rest = ddRest(o);
+    head = `<div class="fmr-name">${dd ? '🛵' : '🍽️'} ${esc(rest || (dd ? 'DoorDash' : 'Eating out'))}</div>
+      ${rest || o.cost ? `<div class="fmr-meta">${[rest ? (dd ? 'DoorDash' : 'Eating out') : '', o.cost ? '$' + Number(o.cost).toFixed(2) : ''].filter(Boolean).join(' · ')}</div>` : ''}`;
+    if (dd) action = `<button class="fm-cook-btn" style="background:#ff3008;" onclick="fmOpenDoorDash('${k}')">🛵 Open DoorDash</button>`;
+    if (o.items) cols = `<div class="fmr-col"><h4>${dd ? 'The order' : 'Notes'}</h4><p>${esc(o.items)}</p></div>`;
+  }
+  let el = document.getElementById('fmRecipe');
+  if (!el) { el = document.createElement('div'); el.id = 'fmRecipe'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="fmap-top"><button class="fmap-back" onclick="closeFridgeDay()">← Kitchen</button>
+      <div class="fmap-title">${esc(when)}</div>${action}</div>
+    <div class="fmr-body"><div class="fmr-head">${head}</div>${cols ? `<div class="fmr-cols">${cols}</div>` : ''}</div>`;
+  el.classList.add('open'); if (!refresh) el.scrollTop = 0;
+}
+function closeFridgeDay() { const el = document.getElementById('fmRecipe'); if (el) el.classList.remove('open'); }
+function fmStartCooking(id) { closeFridgeDay(); openCookMode(id); }
 
 // Quick-add to the grocery list from the kitchen display, with calm feedback
 let _fmRecentAdds = [];
@@ -5289,22 +5491,24 @@ function pickFallbackFact() {
   return pool[seed % pool.length];
 }
 
-function showFridgeFact(text) {
-  const el = document.getElementById('fmFact'); if (!el) return;
-  _fridgeFactText = text;
+function fmFactHtml(text) {
   const names = (data.children || []).filter(c => c.name).map(c => esc(c.name)).join(' & ') || 'the kids';
-  el.style.display = 'block';
-  el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
-      <h4 style="margin:0;">\ud83d\udca1 For ${names}</h4>
-      <button class="fm-speak" onclick="speakFact(_fridgeFactText)" aria-label="Read aloud">\ud83d\udd0a Read aloud</button>
-    </div>
-    <div class="fm-fact-text" style="margin-top:6px;">${esc(text)}</div>`;
+  return `<div class="fm-fact-head"><h5>\ud83d\udca1 For ${names}</h5>
+      <button class="fm-speak" onclick="speakFact(_fridgeFactText)" aria-label="Read aloud">\ud83d\udd0a Read aloud</button></div>
+    <div class="fm-fact-text">${esc(text)}</div>`;
+}
+function showFridgeFact(text) {
+  _fridgeFactText = text;
+  const el = document.getElementById('fmFactSlot'); if (!el) return;
+  const changed = el.dataset.t !== text;
+  el.dataset.t = text; el.innerHTML = fmFactHtml(text);
+  if (changed) fmFitScreen();
 }
 
 const FACT_TOPICS = ['space and planets', 'the ocean and sea creatures', 'animals and bugs', 'the human body', 'food and cooking science', 'weather and nature', 'machines and inventions', 'dinosaurs and long-ago creatures', 'plants and trees', 'words, numbers, and silly records'];
 
 async function refreshFridgeFact(force) {
-  const el = document.getElementById('fmFact'); if (!el) return;
+  if (!document.getElementById('fmFactSlot')) return;
   const todayKey = dateKey(new Date());
   let cached = null; try { cached = JSON.parse(LS.getItem('mp_fridge_fact') || 'null'); } catch (e) {}
   if (!force && cached && cached.date === todayKey && cached.text) { showFridgeFact(cached.text); return; }
@@ -5330,7 +5534,7 @@ async function refreshFridgeFact(force) {
     }).join(' and ');
     const topic = FACT_TOPICS[(new Date().getDate() + new Date().getMonth() * 3) % FACT_TOPICS.length];
     const avoid = (data.factHistory || []).slice(-80).map(f => '- ' + (f.t || f.k)).join('\n');
-    const buildPrompt = (extraAvoid) => `Give ONE delightful, TRUE, kid-friendly fact (1-2 short sentences) that ${kids || 'young kids'} would enjoy hearing read aloud at breakfast. Today's topic: ${topic}${tonight ? ` (or tie it to tonight's dinner, ${tonight.name}, if there's a natural fit)` : ''}. Warm and simple. No preamble, no quotation marks - just the fact.
+    const buildPrompt = (extraAvoid) => `Give ONE delightful, TRUE, kid-friendly fact (1-2 short sentences, under 130 characters) that ${kids || 'young kids'} would enjoy hearing read aloud at breakfast. Today's topic: ${topic}${tonight ? ` (or tie it to tonight's dinner, ${tonight.name}, if there's a natural fit)` : ''}. Warm and simple. No preamble, no quotation marks - just the fact.
 
 CRITICAL: it must be genuinely new. Do NOT repeat or closely paraphrase ANY of these facts they have already heard:
 ${avoid || '(none yet)'}${extraAvoid ? '\n- ' + extraAvoid : ''}`;
@@ -5702,8 +5906,8 @@ function saveScenesFromForm() {
 function renderSceneSettings() {
   const el = document.getElementById('sonosScenes'); if (!el) return;
   if (!_sonosGroups.length) { el.innerHTML = '<p style="font-size:12px;color:var(--text-secondary);">Connect Sonos to set up scenes.</p>'; return; }
-  const roomOpts = g => _sonosGroups.map(x => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-  const favOpts = fid => '<option value="">— favorite —</option>' + _sonosFavorites.map(x => `<option value="${esc(x.id)}" ${x.id === fid ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const roomOpts = g => _sonosGroups.map(x => `<option value="${escAttr(x.id)}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const favOpts = fid => '<option value="">— favorite —</option>' + _sonosFavorites.map(x => `<option value="${escAttr(x.id)}" ${x.id === fid ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   el.innerHTML = SCENES.map(w => { const c = getScene(w); return `<div style="margin-bottom:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:4px;">${SCENE_LABEL[w]}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
       <select id="scene_${w}_room" onchange="saveScenesFromForm()" style="flex:1;min-width:110px;">${roomOpts(c.groupId)}</select>
@@ -5727,7 +5931,7 @@ function renderSonosControls(target) {
   const el = document.getElementById(target || _sonosRenderTarget); if (!el) return;
   if (!sonosTokens()) { el.innerHTML = '<p style="font-size:14px;color:var(--text-secondary);">Not connected. Tap "Connect Sonos" in Settings.</p>'; return; }
   if (!_sonosGroups.length) { el.innerHTML = '<p style="font-size:14px;color:var(--text-secondary);">Loading rooms…</p>'; return; }
-  const opts = _sonosGroups.map(g => `<option value="${g.id}" ${g.id === _sonosGroupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+  const opts = _sonosGroups.map(g => `<option value="${escAttr(g.id)}" ${g.id === _sonosGroupId ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
   let html = `<div class="anova-row"><label>Room</label><select onchange="_sonosGroupId=this.value" style="flex:1;">${opts}</select></div>
     <div style="display:flex;gap:8px;align-items:center;margin:14px 0;">
       <button class="btn btn-secondary" onclick="sonosCmd('skipToPreviousTrack')" style="font-size:18px;">⏮</button>
@@ -5742,7 +5946,7 @@ function renderSonosControls(target) {
     </div>`;
   if (_sonosFavorites.length) {
     html += '<h4 style="font-size:12px;text-transform:uppercase;color:var(--text-secondary);letter-spacing:.5px;margin:14px 0 8px;">Favorites</h4><div style="display:flex;flex-direction:column;gap:6px;">' +
-      _sonosFavorites.map(f => `<button class="btn btn-secondary btn-sm" style="text-align:left;justify-content:flex-start;" onclick="sonosFavorite('${esc(f.id).replace(/'/g,"\\'")}')">▶ ${esc(f.name)}</button>`).join('') + '</div>';
+      _sonosFavorites.map(f => `<button class="btn btn-secondary btn-sm" style="text-align:left;justify-content:flex-start;" onclick="sonosFavorite(${jsArg(f.id)})">▶ ${esc(f.name)}</button>`).join('') + '</div>';
   }
   el.innerHTML = html;
 }
@@ -5810,7 +6014,7 @@ if(!data.groceryExtras) data.groceryExtras=[];
 if(!data.blogs) data.blogs=[];
 if(!data.factHistory) data.factHistory=[];
 if(!data.settings) data.settings={};
-rememberLoadedCopy();
+rememberLoadedCopy(); restoreUnsynced();
 initFirebase();
 applyBranding(); applyIntegrations();
 
@@ -5818,7 +6022,7 @@ applyBranding(); applyIntegrations();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e=>console.log('SW:',e));
 
 // Show which version this device is actually running (Settings → Sync card)
-const APP_VERSION = 'v75'; // keep in step with sw.js CACHE_NAME
+const APP_VERSION = 'v76'; // keep in step with sw.js CACHE_NAME
 (function(){ const el = document.getElementById('appVersion'); if (el) el.textContent = 'App version: ' + APP_VERSION; })();
 
 if (IS_KITCHEN) {
@@ -5836,8 +6040,7 @@ if (IS_KITCHEN) {
 } else {
   if(familyCode) {
     startListening();
-    showApp();
-    setTimeout(backupIfNeeded, 12000); // after the first snapshot has landed
+    showApp(); // today's backup follows the server's first copy (startListeningNow)
   } else {
     showSetup();
   }

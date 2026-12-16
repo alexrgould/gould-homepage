@@ -22,7 +22,7 @@
 //   GOOGLE_CLIENT_ID      Optional: pins Calendar to your OAuth client (same as googleClientId in config.js)
 //   SONOS_CLIENT_ID       Sonos (the integration's Key, same as sonosClientId in config.js)
 //   SONOS_CLIENT_SECRET   Sonos (the integration's Secret)
-//   GOOGLE_TTS_API_KEY    Natural voice (a Google Cloud API key limited to Text-to-Speech)
+//   GOOGLE_TTS_API_KEY    Natural voice (a Google Cloud API key limited to Text-to-Speech; GOOGLE_TTS_KEY also works)
 //
 // Set config.js -> aiWorkerUrl and connectWorkerUrl to this Worker's full https:// address, no slash at the end.
 
@@ -95,7 +95,7 @@ export default {
         ai: !!env.ANTHROPIC_API_KEY,
         googleCalendar: !!env.GOOGLE_CLIENT_SECRET,
         sonos: !!(env.SONOS_CLIENT_ID && env.SONOS_CLIENT_SECRET),
-        naturalVoice: !!env.GOOGLE_TTS_API_KEY,
+        naturalVoice: !!(env.GOOGLE_TTS_API_KEY || env.GOOGLE_TTS_KEY),
         recipeImport: true,
         originLock: allowed.length ? allowed : 'off (set ALLOWED_ORIGIN)',
       });
@@ -153,14 +153,14 @@ export default {
 
       // ---- Natural voice ----
       if (path === '/tts') {
-        if (!env.GOOGLE_TTS_API_KEY) return json({ error: 'GOOGLE_TTS_API_KEY is not set on the Worker' }, 500);
+        if (!(env.GOOGLE_TTS_API_KEY || env.GOOGLE_TTS_KEY)) return json({ error: 'GOOGLE_TTS_API_KEY is not set on the Worker' }, 500);
         const words = String(body.text || '').slice(0, 1000);
         if (!words) return json({ error: 'missing text' }, 400);
         // Neural2 only: the premium voice families cost several times more per character
         const voice = /^[a-z]{2}-[A-Z]{2}-Neural2-[A-Z]$/.test(body.voice || '') ? body.voice : 'en-US-Neural2-F';
         return await pass(await fetch(GOOGLE_TTS_URL, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': env.GOOGLE_TTS_API_KEY },
+          headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': (env.GOOGLE_TTS_API_KEY || env.GOOGLE_TTS_KEY) },
           body: JSON.stringify({ input: { text: words }, voice: { languageCode: voice.slice(0, 5), name: voice }, audioConfig: { audioEncoding: 'MP3' } }),
         }));
       }
