@@ -21,7 +21,8 @@ Built to run on **GitHub Pages** with no build step. Open `index.html` in a brow
 - **Family star ratings** — rate recipes 1-5 stars; ratings influence smart meal planning
 - **Cuisine grouping** — recipes are organized by cuisine with collapsible groups
 - **Recipe search** — filter recipes by name
-- **URL import** — paste a recipe URL to auto-extract name, ingredients, and instructions via CORS proxy
+- **URL import** — paste a recipe URL to fill in the name, ingredients (amount and name split, section labels left out), steps, servings, cook time and cuisine; it reads the recipe data sites publish (JSON-LD or microdata) and the common WordPress recipe plugins, and you check the form before saving
+- **Tidy Up Recipes** (Settings) — a one-time cleanup of recipes saved by the old importer: section labels saved as ingredients, amounts stuck in names, symbol codes, run-together steps and junk lines. It shows every change first and saves a backup before applying
 - **Recipe Discovery** — built-in suggested recipes you can add to your book with one tap
 
 ### Cook Mode
@@ -313,7 +314,7 @@ npx serve .
 
 ### Recipe import and RSS feeds
 
-Recipe-link import and blog feeds first go through the family's Worker (`GET /fetch?url=`) when `connectWorkerUrl` is set, then fall back to free public proxies, which come and go.
+Recipe-link import and blog feeds first go through the family's Worker (`GET /fetch?url=`) when `connectWorkerUrl` is set, then fall back to free public proxies, which come and go. The page is read for a schema.org `Recipe` (JSON-LD anywhere on the page, then microdata or WP Recipe Maker, Tasty Recipes, Mediavine Create and Zip Recipes markup for anything missing); nothing on the fetched page runs.
 
 ---
 
