@@ -540,6 +540,8 @@ nav button.active svg { animation: tabSpring .4s cubic-bezier(.34,1.56,.64,1); }
 }
 /* Upright iPads: the chips wrap instead of pushing the header past the right edge (landscape has room, so nothing wraps there) */
 #fridgeMode .fm-top-right { min-width: 0; } #fridgeMode .fm-chips { flex-wrap: wrap; }
+/* 11-inch iPad upright: the seven week-ahead days are narrow there, so the day labels shrink to fit "Tomorrow" */
+@media (min-width: 821px) and (max-width: 900px) { #fridgeMode .fm-wa-label { font-size: 11px; letter-spacing: 0; } }
 /* Phones: kitchen page is iPad-first, but keep it usable in a pinch */
 @media (max-width: 560px) {
   #fridgeMode { padding: 20px 16px; }
