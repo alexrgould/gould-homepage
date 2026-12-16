@@ -120,10 +120,15 @@ let _replay = null; // loaded at startup, used on the first copy from the server
 function rememberUnsynced() {
   if (!firebaseReady || !familyCode) return;
   const un = _replay ? JSON.parse(JSON.stringify(_replay)) : {};
-  // Per unit: what the doc had as far as this device knew (kept from a record still waiting for its check), then this device's value
+  // Per unit: what the doc had as far as this device knew, then this device's value. A unit still waiting for its
+  // check keeps the doc value from its record, and the check (applyReplay) uses this device's newest value.
   if (_unsaved || _inFlight.length) SYNC_FIELDS.forEach(f => {
-    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f), held = un[f] || {};
-    Object.keys({ ...loc, ...last, ...s }).forEach(u => { if (u in s || loc[u] !== last[u]) (un[f] = un[f] || {})[u] = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]); });
+    const loc = _units(f, _syncFieldValue(f)), last = _lastSynced[f] || {}, s = _sending(f), held = (_replay && _replay[f]) || {};
+    Object.keys({ ...loc, ...last, ...s }).forEach(u => {
+      if (!(u in s || loc[u] !== last[u])) return;
+      const v = (u in held ? String(held[u]).split(' ')[0] : _hash(last[u])) + ' ' + _hash(loc[u]);
+      (un[f] = un[f] || {})[u] = v; if (u in held) held[u] = v;
+    });
   });
   try { if (Object.keys(un).length) LS.setItem('mp_unsynced', JSON.stringify({ code: familyCode, un })); else LS.removeItem('mp_unsynced'); } catch (e) {}
 }
@@ -135,13 +140,16 @@ function restoreUnsynced() {
 // The stored copy must also still be the one that couldn't be sent (it can be older if storage was full).
 function applyReplay(remote) {
   const r = _replay, blank = emptyData(); let any = false;
-  _replay = null; try { LS.removeItem('mp_unsynced'); } catch (e) {}
+  _replay = null;
   Object.keys(r).forEach(f => {
     if (!SYNC_FIELDS.includes(f)) return;
     const ru = _units(f, remote[f] || blank[f]), loc = _units(f, _syncFieldValue(f));
-    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u]) { (_lastSynced[f] = _lastSynced[f] || {})[u] = '\u0000unsent'; any = true; } });
+    // Sent by the next save: it now differs from what the doc is known to have
+    Object.keys(r[f]).forEach(u => { if (loc[u] !== ru[u] && _hash(ru[u]) + ' ' + _hash(loc[u]) === r[f][u]) { const last = _lastSynced[f] = _lastSynced[f] || {}; if (ru[u] === undefined) delete last[u]; else last[u] = ru[u]; any = true; } });
   });
-  if (any) { _unsaved = true; clearTimeout(saveTimer); saveTimer = setTimeout(saveToFirebase, 600); }
+  if (any) _unsaved = true;
+  rememberUnsynced(); // what is still unsaved stays on record; the rest is cleared
+  if (_unsaved) { clearTimeout(saveTimer); saveTimer = setTimeout(saveToFirebase, 600); }
 }
 
 function _syncFieldValue(f) {
@@ -206,6 +214,8 @@ async function saveToFirebase() {
     if (familyCode !== code) return true;
     // Saved: the family doc now has these units
     Object.keys(save).forEach(f => { const last = save[f].whole ? {} : { ..._lastSynced[f] }; Object.entries(save[f].units).forEach(([u, c]) => { if (c === undefined) delete last[u]; else last[u] = c; }); _lastSynced[f] = last; });
+    // A unit waiting for its replay check that this device has now saved again needs no check
+    if (_replay) { Object.keys(save).forEach(f => { const h = _replay[f]; if (!h) return; Object.keys(save[f].whole ? h : save[f].units).forEach(u => delete h[u]); if (!Object.keys(h).length) delete _replay[f]; }); if (!Object.keys(_replay).length) _replay = null; }
     _saveFailToasted = false; // a later failure is news again
     return true;
   } catch (e) {
@@ -217,7 +227,8 @@ async function saveToFirebase() {
     return false;
   } finally {
     _inFlight = _inFlight.filter(x => x !== save);
-    if (!_unsaved && !_inFlight.length && !_replay) try { LS.removeItem('mp_unsynced'); } catch (e) {}
+    // Keep the record to what is still unconfirmed: a confirmed unit must not be replayed over a later change
+    if (familyCode === code && (_replay || LS.getItem('mp_unsynced'))) rememberUnsynced();
   }
 }
 // Replace the family's data on every device with b (a backup, or a copy from another site). Every
@@ -297,7 +308,7 @@ async function renderBackupsList() {
       const b = d.data();
       return `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;">
         <span><strong>${esc(d.id)}</strong> · ${(b.recipes || []).length} recipes · ${Object.keys(b.mealPlan || {}).length} planned days</span>
-        <button class="btn btn-secondary btn-sm" onclick="restoreBackup('${esc(d.id)}')">Restore</button>
+        <button class="btn btn-secondary btn-sm" onclick="restoreBackup(${jsArg(d.id)})">Restore</button>
       </div>`;
     }).join('');
   } catch (e) {
@@ -353,6 +364,7 @@ function startListeningNow() {
       refreshCurrentView();
       if (fridgeOpen()) renderFridgeMode();
     } else if (first) refreshAfterFirstSnapshot();
+    if (first && !IS_KITCHEN) backupIfNeeded();
   }, err => {
     console.log('Listen error:', err);
     // Try again with backoff (sign-in may still be finishing, or the network dropped)
@@ -383,8 +395,14 @@ function mergeRemote(remote) {
   });
   return changed;
 }
-// Re-render once family data has loaded, so the automatic changes that waited for it run now
-function refreshAfterFirstSnapshot() { refreshCurrentView(); if (fridgeOpen()) renderFridgeMode(); }
+// Once family data has loaded, re-render what waited for it (expired consequences on Home, the kitchen's daily
+// fact), unless someone is typing there (then it runs with the next render)
+function refreshAfterFirstSnapshot() {
+  const a = document.activeElement, typing = !!a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  const home = document.getElementById('view-home');
+  if (home && home.classList.contains('active') && !typing) refreshCurrentView();
+  if (fridgeOpen()) renderFridgeMode();
+}
 
 function refreshCurrentView() {
   const active = document.querySelector('.view.active');
@@ -440,7 +458,7 @@ async function joinFamily() {
     const remote = doc.data();
     data = emptyData();
     SYNC_FIELDS.forEach(f => { if (remote[f] !== undefined) { data[f] = remote[f]; _lastSynced[f] = _units(f, remote[f]); } });
-    _snapshotSeen = true;
+    _snapshotSeen = !(doc.metadata && doc.metadata.fromCache); // a cached copy waits for the server's, like a start
   }
   familyCode = code;
   persistLocal();
@@ -721,7 +739,7 @@ function renderCalendarPicker() {
     const label = cal.primary ? cal.name + ' (primary)' : cal.name;
     return `<label class="cal-check ${on ? 'on' : ''}">
       <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleCalendar(${jsArg(cal.id)}, this.checked)">
-      <span class="cal-dot" style="background:${esc(cal.color)};"></span>
+      <span class="cal-dot" style="background:${escAttr(cal.color)};"></span>
       <span class="cal-name">${esc(label)}</span>
     </label>`;
   }).join('');
@@ -2257,7 +2275,7 @@ function closeRecipeModal() { document.getElementById('recipeModal').classList.r
 
 function addIngredientRow(name,qty,cat) {
   const div = document.createElement('div'); div.className='ingr-row';
-  div.innerHTML = `<input type="text" placeholder="Ingredient" value="${esc(name||'')}"><input type="text" placeholder="Qty" value="${esc(qty||'')}"><select>${CATEGORIES.map(c=>`<option ${c===(cat||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="this.parentElement.remove()">&times;</button>`;
+  div.innerHTML = `<input type="text" placeholder="Ingredient" value="${escAttr(name||'')}"><input type="text" placeholder="Qty" value="${escAttr(qty||'')}"><select>${CATEGORIES.map(c=>`<option ${c===(cat||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="this.parentElement.remove()">&times;</button>`;
   document.getElementById('ingredientRows').appendChild(div);
 }
 
@@ -3673,9 +3691,9 @@ function renderMealPlan() {
         // If custom or editing, show text input
         const isCustom = currentRest && !ddRests.some(r=>r.name===currentRest);
         if (isCustom || (order && order._editing)) {
-          html+=`<input type="text" id="dd-rest-${dk}" placeholder="Restaurant name" value="${esc(currentRest)}" onchange="saveDoorDash('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;">`;
+          html+=`<input type="text" id="dd-rest-${dk}" placeholder="Restaurant name" value="${escAttr(currentRest)}" onchange="saveDoorDash('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;">`;
         }
-        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?order.cost:''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?esc(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
+        html+=`<div class="dd-row"><input type="number" id="dd-cost-${dk}" placeholder="$ Total" step="0.01" value="${order&&order.cost?order.cost:''}" onchange="saveDoorDash('${dk}')"><input type="text" id="dd-what-${dk}" placeholder="What you got" value="${order?escAttr(order.items||''):''}" onchange="saveDoorDash('${dk}')"></div>`;
       }
     } else {
       // Eating Out mode — restaurant name + optional notes
@@ -3684,8 +3702,8 @@ function renderMealPlan() {
         html+=`<div class="dd-logged"><span class="dd-restaurant">${esc(currentRest)}</span>${order.items?' · '+esc(order.items):''}</div>`;
         html+=`<button class="btn btn-sm btn-secondary" onclick="editDoorDash('${dk}')" style="font-size:12px;">Edit</button>`;
       } else {
-        html+=`<input type="text" id="eo-rest-${dk}" placeholder="Where are you eating?" value="${esc(currentRest)}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;">`;
-        html+=`<input type="text" id="eo-what-${dk}" placeholder="Notes (optional)" value="${order?esc(order.items||''):''}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;margin-top:6px;">`;
+        html+=`<input type="text" id="eo-rest-${dk}" placeholder="Where are you eating?" value="${escAttr(currentRest)}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;">`;
+        html+=`<input type="text" id="eo-what-${dk}" placeholder="Notes (optional)" value="${order?escAttr(order.items||''):''}" onchange="saveEatingOut('${dk}')" style="padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;width:100%;margin-top:6px;">`;
       }
     }
     html+=`</div></div>`;
@@ -4161,7 +4179,7 @@ function copyGroceryList() {
 function renderStaples() {
   const el=document.getElementById('staplesList');
   if(!data.staples||!data.staples.length){el.innerHTML='<p style="font-size:14px;color:var(--text-secondary);">No staples yet.</p>';return;}
-  el.innerHTML=data.staples.map((s,i)=>`<div class="staple-row"><input type="text" placeholder="Item" value="${esc(s.name)}" onchange="updateStaple(${i},'name',this.value)"><input type="text" placeholder="Qty" value="${esc(s.quantity||'')}" onchange="updateStaple(${i},'quantity',this.value)"><select onchange="updateStaple(${i},'category',this.value)">${CATEGORIES.map(c=>`<option ${c===(s.category||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="removeStaple(${i})">&times;</button></div>`).join('');
+  el.innerHTML=data.staples.map((s,i)=>`<div class="staple-row"><input type="text" placeholder="Item" value="${escAttr(s.name)}" onchange="updateStaple(${i},'name',this.value)"><input type="text" placeholder="Qty" value="${escAttr(s.quantity||'')}" onchange="updateStaple(${i},'quantity',this.value)"><select onchange="updateStaple(${i},'category',this.value)">${CATEGORIES.map(c=>`<option ${c===(s.category||'Other')?'selected':''}>${c}</option>`).join('')}</select><button onclick="removeStaple(${i})">&times;</button></div>`).join('');
 }
 function addStapleRow(){if(!data.staples)data.staples=[];data.staples.push({name:'',quantity:'',category:'Other'});persist();renderStaples();}
 function updateStaple(i,field,value){if(data.staples[i]){data.staples[i][field]=value;persist();}}
@@ -4989,7 +5007,7 @@ function populateVoicePicker() {
   const voices = (speechSynthesis.getVoices() || []).filter(v => /^en[-_]?/i.test(v.lang));
   const saved = LS.getItem('fact_voice') || '';
   sel.innerHTML = '<option value="">Auto (best available)</option>' +
-    voices.map(v => `<option value="${esc(v.name)}" ${v.name === saved ? 'selected' : ''}>${esc(v.name)}${v.localService ? '' : ' (online)'}</option>`).join('');
+    voices.map(v => `<option value="${escAttr(v.name)}" ${v.name === saved ? 'selected' : ''}>${esc(v.name)}${v.localService ? '' : ' (online)'}</option>`).join('');
 }
 if ('speechSynthesis' in window) { try { speechSynthesis.onvoiceschanged = populateVoicePicker; speechSynthesis.getVoices(); } catch (e) {} }
 // Returns {start, dinner} Date objects for today, or null if cook time unknown.
@@ -5931,7 +5949,7 @@ function renderSceneSettings() {
   const el = document.getElementById('sonosScenes'); if (!el) return;
   if (!_sonosGroups.length) { el.innerHTML = '<p style="font-size:12px;color:var(--text-secondary);">Connect Sonos to set up scenes.</p>'; return; }
   const roomOpts = g => _sonosGroups.map(x => `<option value="${x.id}" ${x.id === g ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-  const favOpts = fid => '<option value="">— favorite —</option>' + _sonosFavorites.map(x => `<option value="${esc(x.id)}" ${x.id === fid ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  const favOpts = fid => '<option value="">— favorite —</option>' + _sonosFavorites.map(x => `<option value="${escAttr(x.id)}" ${x.id === fid ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
   el.innerHTML = SCENES.map(w => { const c = getScene(w); return `<div style="margin-bottom:10px;"><div style="font-size:13px;font-weight:600;margin-bottom:4px;">${SCENE_LABEL[w]}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;">
       <select id="scene_${w}_room" onchange="saveScenesFromForm()" style="flex:1;min-width:110px;">${roomOpts(c.groupId)}</select>
@@ -6065,7 +6083,7 @@ if (IS_KITCHEN) {
   if(familyCode) {
     startListening();
     showApp();
-    setTimeout(backupIfNeeded, 12000); // after the first snapshot has landed
+    setTimeout(backupIfNeeded, 12000); // also runs when the server's copy first arrives (startListeningNow)
   } else {
     showSetup();
   }
